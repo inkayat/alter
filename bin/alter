@@ -166,17 +166,25 @@ gh_find() { # <repo> <slug> -> prints the issue number, or nothing; fails when g
     'map(select((.title | startswith($p)) and ((.author.login // "") as $a | $t | index($a)))) | sort_by(.number) | .[0].number // empty'
 }
 
-gh_view() { # <repo> <number> -> {state, reopened, recurred, body, comments}, untrusted text removed; fails when gh fails
+gh_view() { # <repo> <number> -> {state, closedAt, body, comments: [{body, createdAt}]}, untrusted text removed; fails when gh fails
   local json
-  json=$(gh issue view "$2" -R "$1" --json state,stateReason,labels,body,author,comments) || return 1
+  json=$(gh issue view "$2" -R "$1" --json state,closedAt,body,author,comments) || return 1
   printf '%s' "$json" | jq -c --argjson t "$(trusted "$1")" \
     'def ok: (.author.login // "") as $a | $t | index($a);
-     {state, reopened: (.stateReason == "REOPENED"),
-      recurred: ([.labels[]? | if type == "object" then .name else . end] | index("recurred") != null),
-      body: (if ok then .body else "" end), comments: [.comments[] | select(ok) | .body]}'
+     {state, closedAt, body: (if ok then .body else "" end),
+      comments: [.comments[] | select(ok) | {body, createdAt}]}'
 }
-view_text() { jq -r '.body, .comments[]'; }   # stdin: gh_view output
+view_text() { jq -r '.body, .comments[].body'; }   # stdin: gh_view output
 view_body() { jq -r '.body'; }
+# recurrence_due <marker>: stdin is gh_view output of a closed issue; true when
+# a trusted evidence entry with this marker was added after the issue closed,
+# i.e. a recurrence was started and not finished. Evidence older than the close
+# (a re-run of a task counted before it) is not a recurrence.
+recurrence_due() {
+  jq -e --arg m "$1" '([.comments[] | select(.body | split("\n") | index($m)) | .createdAt] | max // "") > (.closedAt // "~")' >/dev/null
+}
+# optval <option> <args...>: the option has a value after it.
+optval() { [ "$#" -ge 2 ] || die "$1 needs a value"; }
 
 # signed_in_trusted <repo>: what this gh account posts will count. Checked
 # before anything is posted, so an untrusted account never publishes evidence
@@ -189,14 +197,14 @@ signed_in_trusted() {
 }
 
 lesson_note() {
-  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial='' reopened=no
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial='' due
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
-      --class) slug=${2:-}; shift 2 ;;
-      --task) task=${2:-}; shift 2 ;;
-      --evidence) evidence=${2:-}; shift 2 ;;
-      --repo) repo=${2:-}; shift 2 ;;
+      --class) optval "$@"; slug=$2; shift 2 ;;
+      --task) optval "$@"; task=$2; shift 2 ;;
+      --evidence) optval "$@"; evidence=$2; shift 2 ;;
+      --repo) optval "$@"; repo=$2; shift 2 ;;
       --irreversible) irreversible=yes; shift ;;
       --shared) SHARED=1; shift ;;
       -*) die "lesson note: unknown option $1" ;;
@@ -226,32 +234,31 @@ lesson_note() {
       printf 'recorded: new observation %s#%s (%s)\n' "$repo" "$n" "$slug"
     else
       view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n"
+      due=no
       if printf '%s' "$view" | view_text | grep -qxF "$(marker "$task")"; then
         printf 'recorded: task %s is already counted on %s#%s; nothing added\n' "$task" "$repo" "$n"
+        if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ] && printf '%s' "$view" | recurrence_due "$(marker "$task")"; then due=yes; fi
       else
         gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
           || die "cannot add evidence to $repo#$n"
         printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
+        [ "$(printf '%s' "$view" | jq -r .state)" != CLOSED ] || due=yes
       fi
-      # A recurrence is complete when the issue is open again and labelled
-      # recurred. A part that failed earlier is retried here, on any later
-      # note for this slug, the same task's included.
-      if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
-        if gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
-          reopened=yes
-        else
-          partial="the evidence is on $repo#$n, but that observation is closed and could not be reopened; run the same note again to retry"
-        fi
-      elif [ "$(printf '%s' "$view" | jq -r '.reopened and (.recurred | not)')" = true ]; then
-        reopened=yes
-      fi
-      if [ "$reopened" = yes ]; then
+      # New evidence on a closed observation is a recurrence: it is labelled
+      # recurred, then reopened. A recurrence left unfinished (its evidence is
+      # newer than the close) is completed by any later note of that task. A
+      # re-run of a task counted before the close leaves the issue closed.
+      if [ "$due" = yes ]; then
         gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
-        if gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
-          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+        if ! gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
+          partial="the evidence is on $repo#$n, which is closed; it could not be labelled recurred, so it was not reopened; run the same note again to retry"
+        elif ! gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
+          partial="the evidence is on $repo#$n, labelled recurred, but that closed observation could not be reopened; run the same note again to retry"
         else
-          partial="$repo#$n is reopened, but the recurred label could not be added; run the same note again to retry"
+          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
         fi
+      elif [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
+        printf 'note: %s#%s is closed and this task'"'"'s evidence predates its closing; it stays closed\n' "$repo" "$n"
       fi
     fi
     view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n after recording"
@@ -292,7 +299,7 @@ lesson_list() {
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
-      --repo) repo=${2:-}; shift 2 ;;
+      --repo) optval "$@"; repo=$2; shift 2 ;;
       --all) all=1; shift ;;
       --shared) SHARED=1; shift ;;
       *) die "lesson list: unknown argument $1" ;;
@@ -321,8 +328,8 @@ lesson_show() {
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
-      --repo) repo=${2:-}; shift 2 ;;
-      --task) task=${2:-}; shift 2; valid_task "$task" || die 'lesson show: bad --task id' ;;
+      --repo) optval "$@"; repo=$2; shift 2 ;;
+      --task) optval "$@"; task=$2; shift 2; valid_task "$task" || die 'lesson show: bad --task id' ;;
       --shared) SHARED=1; shift ;;
       -*) die "lesson show: unknown option $1" ;;
       *) slug=$1; shift ;;
@@ -356,11 +363,11 @@ lesson_show() {
   report_threshold "$(printf '%s\n' "$text" | distinct_tasks)" "$irreversible"
 }
 
-lesson_next_id() {
+lesson_next_id() { # the next free L-<nnn> among this checkout's rules and evals
   local max
   max=$( { grep -ho 'L-[0-9][0-9][0-9]' "$ROOT/skills/alter/SKILL.md" 2>/dev/null
-           for f in "$ROOT"/evals/scenarios/L-[0-9][0-9][0-9].json; do [ -e "$f" ] && basename "$f"; done; } \
-         | sed 's/L-0*//' | sort -n | tail -1)
+           for f in "$ROOT"/evals/scenarios/L-[0-9][0-9][0-9].json; do [ -e "$f" ] && basename "$f" .json; done; } \
+         | sed -n 's/^L-0*\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
   printf 'L-%03d\n' "$(( ${max:-0} + 1 ))"
 }
 

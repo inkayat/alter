@@ -91,9 +91,13 @@ brief gives; there is no `alter` on PATH):
    kebab-case slug for the *class* of miss (not this instance).
 2. Run `scripts/lesson note "<trigger: the situation that will recur>" --class
    <slug> --task <task id> --evidence "<what happened, what it cost>"` (add
-   `--irreversible` for data loss, leaked secrets or unrecoverable history). It
-   stays on this machine: the task wrapper records locally only and refuses
-   `--shared`. Never add project secrets or customer data anyway.
+   `--irreversible` for data loss, leaked secrets or unrecoverable history).
+   `<task id>` is exactly the id your orchestrator gave this task (the brief
+   names it), never a PR number or an id you make up: that is how the note is
+   matched to the task. One note per task: `scripts/lesson show <slug> --task
+   <task id>` says whether it is already counted. It stays on this machine: the
+   task wrapper records locally only and refuses `--shared`. Never add project
+   secrets or customer data anyway.
 3. Put the slug in your report's `lesson:` line and end your final status line
    with `lesson: <slug>`, so an orchestrator that keeps a ledger of status lines
    knows this task is already counted. If it printed `threshold: reached`, say so:

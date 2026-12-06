@@ -111,6 +111,39 @@ out=$("$R/install.sh" --verify 2>&1); status=$?
 check 'verify fails when the pinned pack lost a required directory' "$status" 1
 has 'it names the changed pack' "$out" 'has local changes'
 mv "$T/refs-away" "$CACHE/addyosmani-agent-skills/references"
+# An untracked file is served from a linked skill too: reported with a remedy that works.
+touch "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store"
+out=$("$R/install.sh" --verify 2>&1); status=$?
+check 'an untracked file in the pack cache fails verify' "$status" 1
+has 'the message lists how to see and clear it' "$out" 'status --short lists them; move them away'
+rm "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store"
+# A pin change never moves a cache with local changes, and never hands a link to it.
+printf 'notes\n' > "$P/NOTES.md" && git -C "$P" add -A && git -C "$P" commit -qm 'pack: notes'
+sha2=$(git -C "$P" rev-parse HEAD)
+printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo\tdemo\n' "$sha2" > "$R/skills/external.lock" && git -C "$R" commit -qam 'fixture: new pin'
+printf 'local draft\n' >> "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md"
+rm "$HOME/.agents/skills/demo" && ln -s "$LEGACY/addyosmani-agent-skills/skills/demo" "$HOME/.agents/skills/demo"
+out=$("$R/install.sh" 2>&1); status=$?
+check 'a pin change over a cache with local changes fails and moves nothing' \
+  "$status:$(git -C "$CACHE/addyosmani-agent-skills" rev-parse HEAD):$(readlink "$HOME/.agents/skills/demo")" \
+  "1:$sha:$LEGACY/addyosmani-agent-skills/skills/demo"
+check 'the local change is kept' "$(tail -1 "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md")" 'local draft'
+git -C "$CACHE/addyosmani-agent-skills" checkout -q -- .
+out=$("$R/install.sh" 2>&1); status=$?
+check 'once clean, the pin moves and the link is handed over' \
+  "$status:$(git -C "$CACHE/addyosmani-agent-skills" rev-parse HEAD):$(cd -P "$HOME/.agents/skills/demo" && pwd -P)" \
+  "0:$sha2:$CACHE/addyosmani-agent-skills/skills/demo"
+# A clean pinned commit without the references the pack needs is not installed as complete.
+git -C "$P" rm -rq references && git -C "$P" commit -qm 'pack: no references'
+sha3=$(git -C "$P" rev-parse HEAD)
+printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo\tdemo\n' "$sha3" > "$R/skills/external.lock" && git -C "$R" commit -qam 'fixture: pin without references'
+out=$("$R/install.sh" 2>&1); status=$?
+check 'a pinned pack without its references fails the install' "$status" 1
+has 'it names the missing references' "$out" 'references missing'
+out=$("$R/install.sh" --verify 2>&1); check 'and fails verify' "$?" 1
+printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo\tdemo\n' "$sha2" > "$R/skills/external.lock" && git -C "$R" commit -qam 'fixture: pin back'
+"$R/install.sh" >/dev/null 2>&1
+check 'back on a complete pin, verify is clean' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
 rm "$HOME/.agents/skills/legacy-alias"
 
 # --- alter update: fast-forward, then install and verify ---------------------------

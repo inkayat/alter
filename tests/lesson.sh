@@ -106,6 +106,12 @@ out=$("$A" lesson import "$old2" 2>&1)
 has 'a linked namespace directory is skipped and a dangling destination is kept' "$out" 'import: 1 copied, 1 kept, 1 skipped'
 check 'a dangling destination link is never written through' "$([ -e "$T/nowhere" ] && echo written || echo untouched)" untouched
 has 'a copy left half-done by an interrupted import is not taken as imported' "$("$W" show moved-class 2>&1)" 'distinct tasks: 1'
+old3="$T/old-state3/observations"
+mkdir -p "$old3/linked_dest" "$T/outside-store"
+printf '<!-- alter-observation v1 slug=dest-class irreversible=no -->\n# [obs:dest-class] x\n' > "$old3/linked_dest/dest-class.md"
+ln -s "$T/outside-store" "$HOME/.local/state/alter-agent/observations/linked_dest"
+out=$("$A" lesson import "$old3" 2>&1)
+check 'a linked destination namespace is skipped, nothing written through it' "$(printf '%s\n' "$out" | tail -n 1 | cut -d';' -f1):$(ls "$T/outside-store" | wc -l | tr -d ' ')" 'import: 0 copied, 0 kept, 1 skipped:0'
 
 # --- shared store: opt-in, trusted authors only ------------------------------------
 out=$("$A" lesson note "reviewer finds untested error path" --class untested-error-path --task t1 --evidence "QA found a 500" --shared 2>&1)
@@ -139,25 +145,40 @@ out=$(GH_FAKE_FAIL=list "$A" lesson list --shared 2>&1); check 'an unavailable s
 out=$(ALTER_LESSON_TRUSTED=someone-else "$A" lesson note "x" --class not-trusted-here --task t1 --evidence e --shared 2>&1)
 check 'an account outside the trusted set posts nothing and fails' "$?:$(ls "$GHS/issues" | wc -l | tr -d ' ')" "1:$issues_before"
 has 'that error names the trusted set' "$out" 'ALTER_LESSON_TRUSTED'
-jq '.state = "CLOSED"' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+st1() { jq -r '"\(.state):\(.labels | index("recurred") != null)"' "$GHS/issues/1.json"; }
+gh issue close 1 -R o/r   # as the observations workflow does after a learn PR merges
+out=$("$A" lesson note "x" --class untested-error-path --task t2 --evidence "again" --shared 2>&1); status=$?
+check 'a re-run of a task counted before the close leaves the observation closed' "$status:$(st1)" 0:CLOSED:false
+has 'it says the observation stays closed' "$out" 'stays closed'
 out=$(GH_FAKE_FAIL=reopen "$A" lesson note "x" --class untested-error-path --task t6 --evidence "seen while closed" --shared 2>&1); status=$?
-check 'evidence on a closed observation that cannot be reopened is a failure' "$status" 1
+check 'new evidence on a closed observation that cannot be reopened is a failure' "$status:$(jq -r .state "$GHS/issues/1.json")" 1:CLOSED
 has 'the failure says the evidence was added but not reopened' "$out" 'could not be reopened'
 lacks 'it never claims a reopen it did not make' "$out" 'reopened as recurred'
 comments_before=$(jq '.comments | length' "$GHS/issues/1.json")
 out=$("$A" lesson note "x" --class untested-error-path --task t6 --evidence "seen while closed" --shared 2>&1); status=$?
-check 'retrying the same task completes the recurrence' "$status:$(jq -r .state "$GHS/issues/1.json"):$(jq -r '.labels | index("recurred") != null' "$GHS/issues/1.json")" 0:OPEN:true
+check 'retrying the same task completes the recurrence' "$status:$(st1)" 0:OPEN:true
 has 'the retry says it reopened' "$out" 'reopened as recurred'
 check 'the retry adds no second evidence entry' "$(jq '.comments | length' "$GHS/issues/1.json")" "$comments_before"
-jq '.state = "CLOSED" | .stateReason = "COMPLETED" | .labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+gh issue close 1 -R o/r && jq '.labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
 out=$(GH_FAKE_FAIL=edit "$A" lesson note "x" --class untested-error-path --task t7 --evidence "again after closing" --shared 2>&1); status=$?
-check 'a reopen without its recurred label is a failure' "$status:$(jq -r .state "$GHS/issues/1.json")" 1:OPEN
-has 'that failure names the missing label' "$out" 'recurred label could not be added'
+check 'a recurrence that cannot be labelled is a failure and is not reopened' "$status:$(st1)" 1:CLOSED:false
+has 'that failure names the missing label' "$out" 'could not be labelled recurred'
 out=$("$A" lesson note "x" --class untested-error-path --task t7 --evidence "again after closing" --shared 2>&1); status=$?
-check 'retrying adds the missing label' "$status:$(jq -r '.labels | index("recurred") != null' "$GHS/issues/1.json")" 0:true
+check 'retrying the same task labels and reopens it' "$status:$(st1)" 0:OPEN:true
+jq '.labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+out=$("$A" lesson note "x" --class untested-error-path --task t8 --evidence "while open" --shared 2>&1); status=$?
+check 'new evidence on an open observation is not a recurrence' "$status:$(st1)" 0:OPEN:false
 touch "$GHS/logged-out"
 out=$("$A" lesson note "x" --class y --task t1 --evidence e --shared 2>&1); check 'shared mode without gh fails instead of falling back' "$?" 1
 has 'the refusal says how to record locally' "$out" 'drop --shared'
 
 check 'next id starts at L-001' "$("$A" lesson next-id)" L-001
+N="$T/next-id-repo"
+copy_repo "$N"
+sed -i.bak 's/^<!-- learned-rules: appended by the learning loop, one rule per PR -->$/&\
+- **L-001** (eval `L-001`): Run the failing test before changing the code it covers./' "$N/skills/alter/SKILL.md" && rm -f "$N/skills/alter/SKILL.md.bak"
+cp "$N/evals/scenarios/$(ls "$N/evals/scenarios" | head -1)" "$N/evals/scenarios/L-001.json"
+check 'next id follows an existing rule and eval' "$("$N/bin/alter" lesson next-id 2>&1)" L-002
+out=$("$A" lesson show retry-until-green --repo 2>&1); check 'an option without its value is refused, never a loop' "$?" 1
+has 'the refusal names the option' "$out" '--repo needs a value'
 finish

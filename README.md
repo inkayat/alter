@@ -28,9 +28,10 @@ known name, only while it still points where this checkout put it. Your own
 aliases, even into this checkout or the pack cache, stay. A name it needs that
 something else already occupies is left alone and reported as a failure, so
 `--verify` never passes without the skills alter needs. A pack that cannot
-reach its pinned commit, or whose cached checkout has local changes (a missing
-`references` directory included), is reported and takes over no link. The
-installer is not transactional: one that fails partway keeps the links it had
+reach its pinned commit, or whose cached checkout has local changes or untracked
+files (a missing `references` directory included), is reported and takes over
+no link; a pin change never moves such a cache, and nothing in it is discarded.
+The installer is not transactional: one that fails partway keeps the links it had
 already set and reports the rest, so fix the cause and run it again. On a
 FirstMate machine, firstmate-config's `./install.sh --rollback` undoes the link
 changes made during its own runs.

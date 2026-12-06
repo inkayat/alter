@@ -36,6 +36,8 @@ copy_repo() {
 # A fake gh that keeps issues as JSON files under $GHS. It implements only the
 # calls bin/alter makes, and fails loudly on anything else. GH_FAKE_FAIL=<issue
 # subcommand> makes that subcommand fail, as an unavailable GitHub would.
+# Comments and closings carry timestamps from a counter, so their order is
+# exact even within one second.
 make_fake_gh() {
   export GHS="$T/ghs"
   mkdir -p "$GHS/issues"
@@ -51,6 +53,7 @@ if [ "${1:-}" = api ]; then
   printf '%s\n' "${GH_FAKE_USER:-o}"; exit 0
 fi
 [ "${1:-}" = issue ] || { echo "fake gh: unsupported: $*" >&2; exit 9; }
+tick() { n=$(( $(cat "$GHS/clock" 2>/dev/null || echo 0) + 1 )); printf '%s\n' "$n" > "$GHS/clock"; printf '2026-01-01T00:%08dZ' "$n"; }
 sub=$2; shift 2
 [ "${GH_FAKE_FAIL:-}" != "$sub" ] || { echo "fake gh: $sub unavailable" >&2; exit 1; }
 num='' json='' q='' title='' body='' label='' state=open add=''
@@ -82,9 +85,9 @@ case $sub in
   view)
     [ -f "$f" ] || exit 1
     if [ -n "$q" ]; then jq -r "$q" "$f"; else jq "{$(printf '%s' "$json" | sed 's/[A-Za-z]*/&: .&/g')}" "$f"; fi ;;
-  comment) jq --arg b "$body" --arg u "${GH_FAKE_USER:-o}" '.comments += [{body: $b, author: {login: $u}}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
-  reopen) jq '.state = "OPEN" | .stateReason = "REOPENED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
-  close) jq '.state = "CLOSED" | .stateReason = "COMPLETED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  comment) jq --arg b "$body" --arg u "${GH_FAKE_USER:-o}" --arg at "$(tick)" '.comments += [{body: $b, author: {login: $u}, createdAt: $at}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  reopen) jq '.state = "OPEN" | .closedAt = null' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  close) jq --arg at "$(tick)" '.state = "CLOSED" | .closedAt = $at' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   edit) jq --arg l "$add" '.labels += [$l]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   *) echo "fake gh: unsupported issue $sub" >&2; exit 9 ;;
 esac

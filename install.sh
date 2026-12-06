@@ -242,18 +242,28 @@ else
   # Only a repository listed in PACK_OK afterwards is used for any link: a
   # pack that failed to pin never takes over a name, not even a handed-over one.
   repos=$(awk -F'\t' '/^[^#]/ && NF >= 5 {print $2 "\t" $3}' "$lock" | sort -u)
+  # unclean <dest>: why the cache may not be used (local changes, untracked
+  # files, or a status that cannot be read), or nothing when it is clean. The
+  # cache is alter's, but files in it may be someone's work: they are reported,
+  # never discarded, and a cache that is not clean is never moved or linked.
+  unclean() {
+    local st
+    st=$(git -C "$1" status --porcelain 2>/dev/null) || { printf 'its Git status cannot be read'; return 0; }
+    [ -z "$st" ] || printf 'has local changes or untracked files (git -C %s status --short lists them; move them away, then run this again)' "$1"
+  }
   printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do
     [ -n "${repo:-}" ] || continue
     dest="$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')"
-    if [ -d "$dest/.git" ] && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
-      if [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
-        # The cache is alter's, but changed files may be someone's work: reported, never discarded.
-        printf '  FAIL    %s has local changes; not used (git -C %s checkout -- . restores it)\n' "$dest" "$dest" >&2
-        printf 'x\n' >> "$PACK_FAIL"; continue
+    if [ -d "$dest/.git" ]; then
+      why=$(unclean "$dest")
+      if [ -n "$why" ]; then
+        printf '  FAIL    %s %s; not used\n' "$dest" "$why" >&2; printf 'x\n' >> "$PACK_FAIL"; continue
       fi
-      printf '  ok      %s at %s\n' "$repo" "${sha%"${sha#???????}"}"
-      printf '%s\n' "$repo" >> "$PACK_OK"
-      continue
+      if [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
+        printf '  ok      %s at %s\n' "$repo" "${sha%"${sha#???????}"}"
+        printf '%s\n' "$repo" >> "$PACK_OK"
+        continue
+      fi
     fi
     if [ "$VERIFY" -eq 1 ]; then printf '  DRIFT   %s is not at %s\n' "$repo" "$sha"; printf 'x\n' >> "$PACK_DRIFT"; continue; fi
     mkdir -p "$SKILL_CACHE"
@@ -262,6 +272,10 @@ else
     fi
     git -C "$dest" fetch -q --all 2>/dev/null
     if git -C "$dest" checkout -q "$sha" 2>/dev/null && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
+      why=$(unclean "$dest")
+      if [ -n "$why" ]; then
+        printf '  FAIL    %s %s after moving to %s; not used\n' "$dest" "$why" "${sha%"${sha#???????}"}" >&2; printf 'x\n' >> "$PACK_FAIL"; continue
+      fi
       printf '  changed %s pinned to %s\n' "$repo" "${sha%"${sha#???????}"}"; printf 'x\n' >> "$PACK_DRIFT"
       printf '%s\n' "$repo" >> "$PACK_OK"
     else
