@@ -45,6 +45,11 @@ set -u
 printf '%s\n' "$*" >> "$GHS/calls.log"
 [ "${1:-}" != auth ] || { [ ! -e "$GHS/logged-out" ]; exit; }
 [ "${1:-}" != label ] || exit 0
+if [ "${1:-}" = api ]; then
+  [ "${GH_FAKE_FAIL:-}" != api ] || { echo "fake gh: api unavailable" >&2; exit 1; }
+  [ "${2:-}" = user ] || { echo "fake gh: unsupported: $*" >&2; exit 9; }
+  printf '%s\n' "${GH_FAKE_USER:-o}"; exit 0
+fi
 [ "${1:-}" = issue ] || { echo "fake gh: unsupported: $*" >&2; exit 9; }
 sub=$2; shift 2
 [ "${GH_FAKE_FAIL:-}" != "$sub" ] || { echo "fake gh: $sub unavailable" >&2; exit 1; }

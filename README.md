@@ -12,7 +12,7 @@ it works the same under Pi, OMP, Claude Code or any harness that can read a file
 ## Install
 
 ```sh
-git clone https://github.com/inkayat/alter ~/Developer/tools/alter
+git clone https://github.com/inkayat/alter.git ~/Developer/tools/alter
 ~/Developer/tools/alter/install.sh          # --verify for a read-only drift report
 ```
 
@@ -25,17 +25,33 @@ own (`~/.local/share/alter-agent` for the pack cache, `~/.local/state/alter-agen
 for observations), never a directory another tool called alter may use.
 `./install.sh --uninstall` removes exactly the links this checkout installs: each
 known name, only while it still points where this checkout put it. Your own
-aliases, even into this checkout or the pack cache, stay.
+aliases, even into this checkout or the pack cache, stay. A name it needs that
+something else already occupies is left alone and reported as a failure, so
+`--verify` never passes without the skills alter needs.
+
+**Upgrading from an earlier alter.** Earlier versions kept the pack cache in
+`~/.local/share/alter/skills-src` and observations in `~/.local/state/alter`. The
+installer hands each skill link it made there over to the new cache (same name,
+same skill, once the new copy exists; the old link is put back if relinking
+fails) and never reads, moves or deletes anything else in those directories,
+which may belong to another tool. Earlier observations are not moved; to keep
+counting them, copy them deliberately with
+`bin/alter lesson import ~/.local/state/alter/observations` (only files shaped
+like alter observations, never over an existing one; delete a copy to undo it).
 
 On a FirstMate machine you do not need to do any of this by hand:
 firstmate-config's `install.sh` (and so `fm update`) clones this repository into
 `ALTER_ROOT` (default `~/Developer/tools/alter`) when it is missing and runs this
 installer, but only after it has checked that the checkout is clean, comes from
 exactly this repository's `main`, and contains the alter revision
-firstmate-config was reviewed against. `fm update` fast-forwards it together
-with FirstMate and firstmate-config (same guards: clean, an upstream, no
-local-only commits); `bin/alter update` does the same for alter alone. Running
-crewmates keep the skill they loaded; new tasks get the new one.
+firstmate-config was reviewed against. That origin check is literal: a checkout
+whose origin is `https://github.com/inkayat/alter` (no `.git`) or an SSH URL is
+refused until you set it with
+`git remote set-url origin https://github.com/inkayat/alter.git`. `fm update`
+fast-forwards it together with FirstMate and firstmate-config (same guards:
+clean, an upstream, no local-only commits); `bin/alter update` does the same for
+alter alone. Running crewmates keep the skill they loaded; new tasks get the new
+one.
 
 ## Modes
 
@@ -63,7 +79,8 @@ Captain opens a learn task on this repo ──► one rule in SKILL.md §5 + eva
                                                 │
                      PR ──► lesson gate labels it ──► lesson:pure-add  (one rule added or sharpened, with its eval)
                                                   └─► needs-human     (anything else, with the reasons)
-                     a person reviews and merges; nothing merges itself
+                     a person reviews and merges; nothing merges itself, and no
+                     orchestrator merges one on its own or under away authority
 ```
 
 The design follows the self-improvement loop of

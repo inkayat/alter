@@ -63,6 +63,8 @@ local to each machine and never come here.)
    Otherwise ship it the way the brief says (normally a direct PR). The lesson
    gate labels a PR that only adds or sharpens one rule with its eval
    `lesson:pure-add` (anything else `needs-human`); a person merges either way.
+   Never merge it yourself, and no orchestrator merges it on its own or under
+   away authority: the merge is the owner's explicit act.
 
 ## Never
 

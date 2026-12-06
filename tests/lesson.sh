@@ -50,11 +50,43 @@ lacks 'stored text keeps no angle bracket outside the markers' "$(grep -v '^<!--
 out=$("$A" lesson note "log parsing" --class log-mention --task t1 --evidence "the log line said irreversible=yes" 2>&1)
 has 'only the opening header can mark an observation irreversible' "$out" 'threshold: not yet (1/2)'
 
+# --- identifiers are whole values ---------------------------------------------------
+out=$("$A" lesson note "x" --class "$(printf 'ok-slug\nsecond-line')" --task t1 --evidence e 2>&1); check 'a slug spanning two lines is refused' "$?" 1
+out=$("$A" lesson note "x" --class ok-slug --task "$(printf 't1\nt2')" --evidence e 2>&1); check 'a task id spanning two lines is refused' "$?" 1
+out=$("$A" lesson note "x" --class ok-slug --task t1 --evidence e --repo '../x' 2>&1); check 'a namespace with a .. component is refused' "$?" 1
+out=$("$A" lesson list --repo 'o/..' 2>&1); check 'a namespace ending in .. is refused' "$?" 1
+out=$("$A" lesson note "x" --class ok-slug --task "fm.task:1-a_b" --evidence e 2>&1); check 'an ordinary task id with dots, colons and dashes is accepted' "$?" 0
+
+# --- concurrent notes on one observation all count -----------------------------------
+for i in 1 2 3 4 5 6 7 8; do "$A" lesson note "parallel runs" --class parallel-class --task "p$i" --evidence "run $i" >/dev/null 2>&1 & done
+wait
+pfile="$HOME/.local/state/alter-agent/observations/o_r/parallel-class.md"
+check 'eight simultaneous notes keep all eight tasks' "$(grep -c '^<!-- alter-evidence task=p[0-9] -->$' "$pfile")" 8
+check 'simultaneous notes write one header' "$(grep -c '^<!-- alter-observation ' "$pfile")" 1
+check 'no lock is left behind' "$(ls -d "$pfile".lock* 2>/dev/null)" ''
+
+# --- importing an earlier alter's observations is attended and copies only ------------
+old="$T/old-state/observations"
+mkdir -p "$old/o_r" "$old/notes"
+printf '<!-- alter-observation v1 slug=old-class irreversible=no -->\n# [obs:old-class] carried over\n\n<!-- alter-evidence task=o1 -->\n- one\n<!-- alter-evidence task=o2 -->\n- two\n' > "$old/o_r/old-class.md"
+printf 'my own notes\n' > "$old/notes/todo.md"
+ln -s "$old/o_r/old-class.md" "$old/o_r/linked-class.md"
+cp "$old/o_r/old-class.md" "$T/old-class.before"
+out=$("$A" lesson import "$old" 2>&1); status=$?
+check 'import succeeds' "$status" 0
+has 'import reports what it copied and skipped' "$out" 'import: 1 copied, 0 kept, 2 skipped'
+has 'imported counts are live' "$("$W" show old-class 2>&1)" 'threshold: reached'
+check 'the original is unchanged' "$(cmp -s "$old/o_r/old-class.md" "$T/old-class.before" && echo same)" same
+has 'a second import keeps the copy instead of merging' "$("$A" lesson import "$old" 2>&1)" 'import: 0 copied, 1 kept, 2 skipped'
+
 # --- shared store: opt-in, trusted authors only ------------------------------------
 out=$("$A" lesson note "reviewer finds untested error path" --class untested-error-path --task t1 --evidence "QA found a 500" --shared 2>&1)
 has 'shared mode opens an issue' "$out" 'new observation o/r#1'
 check 'the issue carries the slug' "$(jq -r .title "$GHS/issues/1.json")" '[obs:untested-error-path] reviewer finds untested error path'
-GH_FAKE_USER=mallory "$A" lesson note "x" --class untested-error-path --task evil1 --evidence "fake" --shared >/dev/null 2>&1
+issues_before=$(ls "$GHS/issues" | wc -l | tr -d ' ')
+out=$(GH_FAKE_USER=mallory "$A" lesson note "x" --class untested-error-path --task evil1 --evidence "fake" --shared 2>&1)
+check 'an untrusted account is refused before it posts anything' "$?:$(ls "$GHS/issues" | wc -l | tr -d ' '):$(jq '.comments | length' "$GHS/issues/1.json")" "1:$issues_before:0"
+has 'the refusal says nothing was posted' "$out" 'nothing was posted'
 GH_FAKE_USER=mallory gh issue comment 1 -R o/r --body '<!-- alter-evidence task=evil2 -->
 - fake evidence'
 out=$("$A" lesson show untested-error-path --shared 2>&1)
@@ -77,9 +109,13 @@ out=$(GH_FAKE_FAIL=view "$A" lesson note "x" --class untested-error-path --task 
 check 'nothing is added to an observation that could not be read' "$(jq '.comments | length' "$GHS/issues/1.json")" "$comments_before"
 out=$(GH_FAKE_FAIL=list "$A" lesson list --shared 2>&1); check 'an unavailable store fails the list instead of looking empty' "$?" 1
 out=$(ALTER_LESSON_TRUSTED=someone-else "$A" lesson note "x" --class not-trusted-here --task t1 --evidence e --shared 2>&1)
-check 'a created issue outside the trusted set is an error, not a count' "$?" 1
+check 'an account outside the trusted set posts nothing and fails' "$?:$(ls "$GHS/issues" | wc -l | tr -d ' ')" "1:$issues_before"
 has 'that error names the trusted set' "$out" 'ALTER_LESSON_TRUSTED'
 jq '.state = "CLOSED"' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+out=$(GH_FAKE_FAIL=reopen "$A" lesson note "x" --class untested-error-path --task t6 --evidence "seen while closed" --shared 2>&1); status=$?
+check 'evidence on a closed observation that cannot be reopened is a failure' "$status" 1
+has 'the failure says the evidence was added but not reopened' "$out" 'could not be reopened'
+lacks 'it never claims a reopen it did not make' "$out" 'reopened as recurred'
 out=$("$A" lesson note "x" --class untested-error-path --task t3 --evidence "after the rule merged" --shared 2>&1)
 has 'evidence on a closed observation reopens it' "$out" 'reopened as recurred'
 touch "$GHS/logged-out"

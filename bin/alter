@@ -14,6 +14,8 @@
 #                       [--irreversible] [--repo NAMESPACE] [--shared]
 #   alter lesson show   <slug> [--repo NAMESPACE] [--shared]
 #   alter lesson next-id
+#   alter lesson import <dir>    copy an earlier alter's observation files into
+#                                this store (attended; originals unchanged)
 #
 # Observations are local by default: one file per class slug under
 # $ALTER_HOME/observations/<namespace>/ (default ~/.local/state/alter-agent),
@@ -62,9 +64,19 @@ default_repo() {
   esac
 }
 
-valid_slug() { printf '%s' "$1" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' && [ "${#1}" -le 60 ]; }
-valid_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
-valid_task() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._:-]{1,80}$'; }
+# Identifiers are checked as whole values (never line by line), so a value with
+# a newline or a path component can never reach a marker, a header or a path.
+SLUG_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
+TASK_RE='^[A-Za-z0-9._:-]{1,80}$'
+REPO_RE='^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$'
+NS_RE='^[A-Za-z0-9_.-]{1,201}$'
+valid_slug() { [[ $1 =~ $SLUG_RE ]] && [ "${#1}" -le 60 ]; }
+valid_task() { [[ $1 =~ $TASK_RE ]]; }
+valid_repo() {
+  [[ $1 =~ $REPO_RE ]] || return 1
+  case "/$1/" in */./*|*/../*) return 1 ;; esac
+}
+valid_ns() { [[ $1 =~ $NS_RE ]] && [ "$1" != . ] && [ "$1" != .. ]; }
 
 SHARED=''
 use_shared() { # shared mode must be asked for, allowed here, and actually work; it never falls back silently
@@ -113,6 +125,30 @@ report_threshold() { # <count> <irreversible yes|no>
 
 local_file() { printf '%s/observations/%s/%s.md' "$ALTER_HOME" "$(printf '%s' "$1" | tr '/' '_')" "$2"; }
 
+# Local writes to one observation are serialized, so two workers noting the
+# same slug at once never overwrite each other's entry. The lock is a directory
+# holding its owner's pid; a lock whose owner is gone is reclaimed by one
+# reclaimer at a time, and only while it still names that owner.
+OBS_LOCK=''
+lock_obs() { # <observation file>
+  local lock="$1.lock" holder tries=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    holder=$(cat "$lock/pid" 2>/dev/null)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null && mkdir "$lock.reclaim" 2>/dev/null; then
+      [ "$(cat "$lock/pid" 2>/dev/null)" != "$holder" ] || rm -rf "$lock"
+      rmdir "$lock.reclaim"
+      continue
+    fi
+    tries=$((tries + 1))
+    [ "$tries" -le 100 ] || die "another writer holds $lock; try again"
+    sleep 0.1
+  done
+  OBS_LOCK=$lock
+  trap 'rm -rf "$OBS_LOCK"' EXIT
+  printf '%s\n' "$$" > "$lock/pid" || die "cannot write $lock"
+}
+unlock_obs() { [ -z "$OBS_LOCK" ] || rm -rf "$OBS_LOCK"; OBS_LOCK=''; trap - EXIT; }
+
 # --- GitHub-backed store ------------------------------------------------------
 # Only issues and comments by trusted accounts exist for the counter: on a
 # readable repository anyone can comment, and a comment must never add a count
@@ -135,8 +171,18 @@ gh_view() { # <repo> <number> -> {state, body, comments}, untrusted text removed
 view_text() { jq -r '.body, .comments[]'; }   # stdin: gh_view output
 view_body() { jq -r '.body'; }
 
+# signed_in_trusted <repo>: what this gh account posts will count. Checked
+# before anything is posted, so an untrusted account never publishes evidence
+# that the counter then ignores.
+signed_in_trusted() {
+  local login
+  login=$(gh api user -q .login) || die 'cannot read the signed-in gh account'
+  printf '%s' "$(trusted "$1")" | jq -e --arg a "$login" 'index($a) != null' >/dev/null \
+    || die "the signed-in account $login is not trusted for $1 (ALTER_LESSON_TRUSTED); nothing was posted"
+}
+
 lesson_note() {
-  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial=''
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -158,6 +204,7 @@ lesson_note() {
   valid_repo "$repo" || die "lesson note: bad --repo $repo"
 
   if use_shared; then
+    signed_in_trusted "$repo"
     gh label create "$LABEL" -R "$repo" --color 5319e7 --description 'alter: counted observation' >/dev/null 2>&1 || true
     n=$(gh_find "$repo" "$slug") || die "cannot search issues in $repo"
     if [ -z "$n" ]; then
@@ -178,21 +225,30 @@ lesson_note() {
         gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
           || die "cannot add evidence to $repo#$n"
         if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
-          gh issue reopen "$n" -R "$repo" >/dev/null 2>&1 || true
-          gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
-          gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1 || true
-          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+          if gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
+            gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
+            if gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
+              printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+            else
+              printf 'note: %s#%s was closed and is reopened, but the recurred label could not be added\n' "$repo" "$n"
+            fi
+          else
+            partial="the evidence was added to $repo#$n, but that observation is closed and could not be reopened"
+          fi
         fi
         printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
       fi
     fi
     view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n after recording"
+    printf '%s' "$view" | view_text | grep -qxF "$(marker "$task")" \
+      || die "task $task is not counted on $repo#$n: no trusted account's evidence for it is there"
     irreversible=no
     printf '%s' "$view" | view_body | irreversible_header "$slug" && irreversible=yes
     count=$(printf '%s' "$view" | view_text | distinct_tasks)
   else
     file=$(local_file "$repo" "$slug")
     mkdir -p "$(dirname "$file")" || die "cannot write under $ALTER_HOME"
+    lock_obs "$file"
     if [ ! -f "$file" ]; then
       printf '%s\n# [obs:%s] %s\n\n' "$(header "$slug" "$irreversible")" "$slug" "$trigger" > "$file" \
         || die "cannot write $file"
@@ -210,8 +266,10 @@ lesson_note() {
     irreversible=no
     irreversible_header "$slug" < "$file" && irreversible=yes
     count=$(distinct_tasks < "$file")
+    unlock_obs
   fi
   report_threshold "$count" "$irreversible"
+  [ -z "$partial" ] || die "$partial"
 }
 
 lesson_list() {
@@ -284,6 +342,36 @@ lesson_next_id() {
   printf 'L-%03d\n' "$(( ${max:-0} + 1 ))"
 }
 
+# lesson_import <dir>: an attended copy of observation files an earlier alter
+# kept elsewhere (its default was ~/.local/state/alter/observations). Only
+# regular files shaped like alter observations are copied, never over an
+# existing one; the originals are never changed, so deleting a copy undoes it.
+lesson_import() {
+  local src=${1:-} f ns slug dest copied=0 kept=0 skipped=0
+  [ -n "$src" ] && [ -d "$src" ] || die 'lesson import: <directory> is required (an earlier observations directory)'
+  for f in "$src"/*/*.md; do
+    [ -e "$f" ] || continue
+    ns=$(basename "$(dirname "$f")"); slug=$(basename "$f" .md)
+    if [ -L "$f" ] || [ ! -f "$f" ] || ! valid_ns "$ns" || ! valid_slug "$slug" \
+       || ! head -n 1 "$f" | grep -qxE "<!-- alter-observation v1 slug=$slug irreversible=(yes|no) -->"; then
+      printf 'skipped: %s (not an alter observation file)\n' "$f"; skipped=$((skipped + 1)); continue
+    fi
+    dest="$ALTER_HOME/observations/$ns/$slug.md"
+    mkdir -p "$(dirname "$dest")" || die "cannot write under $ALTER_HOME"
+    lock_obs "$dest"
+    if [ -e "$dest" ]; then
+      printf 'kept: %s already exists; %s was not merged into it\n' "$dest" "$f"; kept=$((kept + 1))
+    elif cp "$f" "$dest"; then
+      printf 'copied: %s -> %s\n' "$f" "$dest"; copied=$((copied + 1))
+    else
+      die "cannot copy $f"
+    fi
+    unlock_obs
+  done
+  printf 'import: %s copied, %s kept, %s skipped; the originals were not changed (delete a copy to undo it)\n' \
+    "$copied" "$kept" "$skipped"
+}
+
 update() {
   local branch upstream
   [ -z "$(git -C "$ROOT" status --porcelain)" ] || die "update: $ROOT has local changes; commit or stash them first"
@@ -309,6 +397,7 @@ case ${1:-} in
       list) shift; lesson_list "$@" ;;
       show) shift; lesson_show "$@" ;;
       next-id) lesson_next_id ;;
+      import) shift; lesson_import "$@" ;;
       *) usage >&2; exit 2 ;;
     esac
     ;;

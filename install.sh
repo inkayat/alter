@@ -4,14 +4,18 @@
 #
 #   1. links skills/alter and skills/qa-acceptance into ~/.agents/skills
 #   2. clones each pinned external skill pack (skills/external.lock) into a
-#      machine-local cache at its exact commit, and links the named skills
+#      machine-local cache at its exact commit, and links the named skills. A
+#      link an earlier alter made into its old cache (~/.local/share/alter/
+#      skills-src) is handed over under exactly that name and skill once the
+#      new copy exists, and put back if relinking fails.
 #   3. puts nothing on PATH: the name `alter` may belong to another tool here.
 #      Call bin/alter by path; tasks use skills/alter/scripts/lesson. A
 #      ~/.local/bin/alter link left by an earlier alter install is removed only
 #      when it points at exactly this checkout's bin/alter.
 #
 # It never stores a credential, never touches a project, and never rewrites a
-# link it cannot prove is its own.
+# link it cannot prove is its own. A name it needs that is taken by something
+# else is left alone and reported as a failure, never as installed.
 #
 # Usage:
 #   ./install.sh              reconcile
@@ -117,7 +121,9 @@ link_to() { # <target> <link> ; creates a missing link, never rewrites an existi
     return 0
   fi
   if [ -e "$link" ]; then
-    warn "$link exists and is not one of ours; leaving it alone"
+    # Kept as it is, but never reported as installed: verify must not pass
+    # while the skill alter needs is not there.
+    failf "$link exists and is not one of ours; leaving it alone, so $target is not installed there"
     return 0
   fi
   would "link $link -> $target" || return 0
@@ -158,11 +164,35 @@ same_path() { # <a> <b>: the same path, textually or with parent directories res
   [ "$(normalize "$1")" != "$(normalize "$2")" ] || return 0
   a=$(physical "$(normalize "$1")") && b=$(physical "$(normalize "$2")") && [ "$a" = "$b" ]
 }
-# owned_links: "<link>\t<target>" for every link this checkout installs, each
-# with the exact path it points at. Ownership is that pair, never a target
-# merely somewhere inside the checkout or the pack cache.
+
+# An earlier alter kept its pack cache at ~/.local/share/alter/skills-src,
+# inside a directory another tool may own. A link an earlier install made there
+# is handed over to the current cache only under a name this checkout installs,
+# only while it points exactly at the earlier copy of that same skill, and only
+# once the current copy exists; if relinking fails, the old link is put back.
+# Nothing in that directory is read, moved or deleted.
+LEGACY_SKILL_CACHE="$HOME/.local/share/alter/skills-src"
+hand_over() { # <link> <earlier target> <current target>; 1 = handled here, 0 = link it normally
+  local link=$1 dest text
+  [ "$(normalize "$LEGACY_SKILL_CACHE")" != "$(normalize "$SKILL_CACHE")" ] || return 0
+  [ -L "$link" ] && dest=$(target_of "$link") && same_path "$dest" "$2" || return 0
+  [ -e "$3" ] || return 0
+  would "hand over $link from the earlier pack cache to $3" || return 1
+  text=$(readlink "$link")
+  rm -f "$link" || { failf "cannot remove $link"; return 1; }
+  link_to "$3" "$link"
+  if [ ! -L "$link" ]; then
+    if ln -s "$text" "$link"; then warn "put back $link (it still points at the earlier pack cache)"; else failf "cannot put back $link (it pointed at $text)"; fi
+  fi
+  return 1
+}
+
+# owned_links: "<link>\t<target>[\t<earlier target>]" for every link this
+# checkout installs (or an earlier install of it made), each with the exact
+# path it points at. Ownership is that pair, never a target merely somewhere
+# inside the checkout or a pack cache.
 owned_links() {
-  local skill_dir id repo sha path name
+  local skill_dir id repo sha path name sub
   for skill_dir in "$ROOT"/skills/*/; do
     [ -f "$skill_dir/SKILL.md" ] || continue
     printf '%s\t%s\n' "$SKILLS_ROOT/$(basename "$skill_dir")" "${skill_dir%/}"
@@ -171,18 +201,20 @@ owned_links() {
     while IFS="$(printf '\t')" read -r id repo sha path name; do
       case ${id:-} in ''|\#*) continue ;; esac
       [ -n "${name:-}" ] || continue
-      printf '%s\t%s\n' "$SKILLS_ROOT/$name" "$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')/$path"
+      sub="$(printf '%s' "$repo" | tr '/' '-')/$path"
+      printf '%s\t%s\t%s\n' "$SKILLS_ROOT/$name" "$SKILL_CACHE/$sub" "$LEGACY_SKILL_CACHE/$sub"
     done < "$ROOT/skills/external.lock"
-    printf '%s\t%s\n' "$(dirname "$SKILLS_ROOT")/references" "$SKILL_CACHE/addyosmani-agent-skills/references"
+    printf '%s\t%s\t%s\n' "$(dirname "$SKILLS_ROOT")/references" \
+      "$SKILL_CACHE/addyosmani-agent-skills/references" "$LEGACY_SKILL_CACHE/addyosmani-agent-skills/references"
   fi
   printf '%s\t%s\n' "$BIN_DIR/alter" "$ROOT/bin/alter"
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
   step 'uninstall: links this checkout installed'
-  while IFS="$(printf '\t')" read -r link expected; do
+  while IFS="$(printf '\t')" read -r link expected earlier; do
     [ -L "$link" ] || continue
-    if dest=$(target_of "$link") && same_path "$dest" "$expected"; then
+    if dest=$(target_of "$link") && { same_path "$dest" "$expected" || { [ -n "$earlier" ] && same_path "$dest" "$earlier"; }; }; then
       if rm -f "$link"; then changedf "removed $link"; else failf "cannot remove $link"; fi
     else
       ok "$link points at $(readlink "$link"), not this checkout's $expected; left alone"
@@ -235,6 +267,7 @@ else
       if [ "$VERIFY" -eq 1 ]; then driftf "$id: pack not installed at $src"; else failf "$id: no SKILL.md at $src"; fi
       continue
     fi
+    hand_over "$SKILLS_ROOT/$name" "$LEGACY_SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')/$path" "$src" || continue
     link_to "$src" "$SKILLS_ROOT/$name"
   done < "$lock"
 
@@ -242,9 +275,11 @@ else
   # From ~/.agents/skills/<name>/SKILL.md that path resolves to
   # ~/.agents/references, so that is where the repository's references belong.
   addy_refs="$SKILL_CACHE/addyosmani-agent-skills/references"
-  [ ! -d "$addy_refs" ] || link_to "$addy_refs" "$(dirname "$SKILLS_ROOT")/references"
+  refs_link="$(dirname "$SKILLS_ROOT")/references"
+  if [ -d "$addy_refs" ] && hand_over "$refs_link" "$LEGACY_SKILL_CACHE/addyosmani-agent-skills/references" "$addy_refs"; then
+    link_to "$addy_refs" "$refs_link"
+  fi
 fi
-
 
 step '3. no launcher on PATH'
 # An earlier alter version linked bin/alter into BIN_DIR. That name can belong
@@ -256,6 +291,14 @@ if [ -L "$BIN_DIR/alter" ] && dest=$(target_of "$BIN_DIR/alter") && same_path "$
   fi
 else
   ok 'bin/alter is not on PATH; call it by path (tasks use skills/alter/scripts/lesson)'
+fi
+
+# What an earlier alter left where alter no longer looks is only reported.
+if [ -d "$LEGACY_SKILL_CACHE" ] && [ "$(normalize "$LEGACY_SKILL_CACHE")" != "$(normalize "$SKILL_CACHE")" ]; then
+  warn "$LEGACY_SKILL_CACHE (an earlier alter's pack cache) is no longer used; it sits in a directory alter does not own, so it is left as is"
+fi
+if [ -z "${ALTER_HOME:-}" ] && [ -d "$HOME/.local/state/alter/observations" ]; then
+  warn "an earlier alter kept observations in $HOME/.local/state/alter/observations; to keep counting them run: $ROOT/bin/alter lesson import $HOME/.local/state/alter/observations (it copies; nothing is moved)"
 fi
 
 # The pack loop runs in a pipeline subshell; its changes, drift and failures

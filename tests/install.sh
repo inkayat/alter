@@ -50,6 +50,43 @@ check 'the foreign link is left untouched' "$(readlink "$HOME/.agents/skills/qa-
 
 rm "$HOME/.agents/skills/qa-acceptance" && "$R/install.sh" >/dev/null 2>&1
 
+# --- a name alter needs, taken by something else, is never reported as installed ----
+rm "$HOME/.agents/skills/alter" && mkdir "$HOME/.agents/skills/alter"
+out=$("$R/install.sh" --verify 2>&1); status=$?
+check 'verify fails when a directory occupies the alter skill name' "$status" 1
+has 'verify names the occupied entry' "$out" "$HOME/.agents/skills/alter exists and is not one of ours"
+out=$("$R/install.sh" 2>&1); status=$?
+check 'install fails too, instead of warning' "$status" 1
+check 'the occupying entry is left as it is' "$([ -d "$HOME/.agents/skills/alter" ] && [ ! -L "$HOME/.agents/skills/alter" ] && echo kept)" kept
+rmdir "$HOME/.agents/skills/alter" && "$R/install.sh" >/dev/null 2>&1
+
+# --- an earlier alter's pack links are handed over, exactly -------------------------
+LEGACY="$HOME/.local/share/alter/skills-src"
+git clone -q "$P" "$LEGACY/addyosmani-agent-skills"
+printf 'personal tool\n' > "$HOME/.local/share/alter/tool.py"
+rm "$HOME/.agents/skills/demo" "$HOME/.agents/references"
+ln -s "$LEGACY/addyosmani-agent-skills/skills/demo" "$HOME/.agents/skills/demo"
+ln -s "$LEGACY/addyosmani-agent-skills/references" "$HOME/.agents/references"
+ln -s "$LEGACY/addyosmani-agent-skills/skills/demo" "$HOME/.agents/skills/legacy-alias"
+out=$("$R/install.sh" --verify 2>&1); status=$?
+check 'verify reports the earlier links as drift' "$status:$(printf '%s' "$out" | grep -c 'hand over')" 1:2
+mv "$CACHE/addyosmani-agent-skills" "$T/parked-pack"
+out=$("$R/install.sh" 2>&1); status=$?
+check 'without the new pack copy the handover does not happen' "$status:$(readlink "$HOME/.agents/skills/demo")" "1:$LEGACY/addyosmani-agent-skills/skills/demo"
+mv "$T/parked-pack" "$CACHE/addyosmani-agent-skills"
+out=$("$R/install.sh" 2>&1); status=$?
+check 'the handover succeeds once the new copy exists' "$status" 0
+check 'the earlier pack link now points into the new cache' "$(cd -P "$HOME/.agents/skills/demo" && pwd -P)" "$CACHE/addyosmani-agent-skills/skills/demo"
+check 'the earlier references link is handed over too' "$(cd -P "$HOME/.agents/references" && pwd -P)" "$CACHE/addyosmani-agent-skills/references"
+check 'a personal alias into the earlier cache stays' "$(readlink "$HOME/.agents/skills/legacy-alias")" "$LEGACY/addyosmani-agent-skills/skills/demo"
+check 'nothing in the earlier directory is touched' "$(cat "$HOME/.local/share/alter/tool.py"; [ -f "$LEGACY/addyosmani-agent-skills/skills/demo/SKILL.md" ] && echo cache-kept)" "personal tool
+cache-kept"
+has 'the unused earlier cache is reported, not removed' "$out" 'an earlier alter'"'"'s pack cache) is no longer used'
+mkdir -p "$HOME/.local/state/alter/observations"
+has 'earlier observations are pointed at the attended import' "$("$R/install.sh" 2>&1)" 'lesson import'
+check 'verify is clean after the handover' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+rm "$HOME/.agents/skills/legacy-alias"
+
 # --- alter update: fast-forward, then install and verify ---------------------------
 git clone -q --bare "$R" "$T/origin.git"
 git -C "$R" remote add origin "$T/origin.git" && git -C "$R" fetch -q origin && git -C "$R" branch -q -u origin/main
@@ -77,7 +114,7 @@ ln -s "$T/codex-alter" "$HOME/.local/bin/alter"
 "$R/install.sh" >/dev/null 2>&1; status=$?
 check 'another tool named alter does not fail the install' "$status" 0
 check 'another tool named alter is never touched' "$("$HOME/.local/bin/alter")" codex-alter
-check 'the pack cache is alter-agent'"'"'s own directory' "$([ -d "$HOME/.local/share/alter" ] && echo shared || echo own)" own
+check 'pack links resolve into alter-agent'"'"'s own cache' "$(cd -P "$HOME/.agents/skills/demo" && pwd -P)" "$CACHE/addyosmani-agent-skills/skills/demo"
 ln -s "$R/skills/alter/scripts/lesson" "$HOME/.local/bin/lesson-alias"
 mkdir -p "$T/bin2" && ln -s "$R/skills/alter/scripts/lesson" "$T/bin2/alter"
 out=$(ALTER_BIN_DIR="$T/bin2" "$R/install.sh" 2>&1)
