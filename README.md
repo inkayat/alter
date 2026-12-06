@@ -21,8 +21,10 @@ This links `skills/alter`, `skills/qa-acceptance` and the pinned shared skills
 `~/.local/bin`. firstmate-config's `install.sh` runs it too when it finds this
 checkout at `ALTER_ROOT` (default `~/Developer/tools/alter`).
 
-Update with `alter update`: fast-forward only, then install and verify. Running
-crewmates keep the skill they loaded; new tasks get the new one.
+`fm update` fast-forwards this checkout together with FirstMate and
+firstmate-config (same guards: clean, an upstream, no local-only commits) and
+reconciles it. `alter update` does the same for alter alone. Running crewmates
+keep the skill they loaded; new tasks get the new one.
 
 ## Modes
 
