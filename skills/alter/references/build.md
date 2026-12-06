@@ -12,6 +12,11 @@ Ship one change end to end: implement, prove it by running it, commit, report.
 3. Red, then green, per slice: write the test, run it and keep the output that shows
    it failing for the intended reason, implement, run it green. Assert what a
    consumer observes, not how it is built.
+   When a behaviour change would be costly to get wrong, state the invariant and
+   one relevant boundary case before implementing. Test the invariant at that
+   boundary using the project's existing test process. In `evidence`, show the
+   assertion failing on the relevant incorrect behaviour (not a setup failure)
+   and the same test passing on the final commit.
 4. Cut over cleanly: migrate every caller, delete the old path, leave no shim, alias
    or deprecated branch. Validate where data crosses a boundary; trust types inside.
 5. Update what the project's conventions require for this change (docs, CHANGELOG,
