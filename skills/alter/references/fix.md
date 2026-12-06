@@ -29,6 +29,9 @@ Find the root cause with a reproduction first, then fix it the build way.
 7. Turn the minimal reproduction into a committed regression test at the seam where
    the bug actually lives. If no honest seam exists, say so in the report: the
    architecture prevents locking the bug down.
+   For behaviour that would be costly to get wrong, apply the invariant, boundary
+   case and red/green evidence requirements in [build mode step 3](build.md#working-shape)
+   to the regression test.
 8. Fix the producer of the bad state, not its consumer. Grep for every other site
    with the same fault and fix those too, or list them under `noticed` when out of
    scope.

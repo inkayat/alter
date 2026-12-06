@@ -17,6 +17,9 @@ change or write the fix.
    project's verify convention when it has one. Record each acceptance line as
    `qa-acceptance` steps with a screenshot or terminal capture, including the durable
    effect (reload, re-query, restart).
+   When visual behaviour changes, exercise the main flow at normal and narrow
+   viewport widths and check one applicable challenging state (e.g. empty, error,
+   or long content). Link each screenshot to its acceptance criterion ID.
 5. Probe beyond the implementer's tests, in proportion to risk: boundary and error
    inputs the acceptance implies; neighbouring behaviour the change could have
    broken; a property or differential run where it fits.
@@ -35,5 +38,6 @@ BLOCKER, a failing implied line IMPORTANT, ids `QA-R<n>` stable across rounds. A
 real defect found by a probe is reported at its true severity. Above the result
 block: the acceptance table (PASS / FAIL / BLOCKED per line with step and image
 references), findings in review mode's shape, and `accepted: yes|no`.
+List any unverified states and why in the existing `unverified` field.
 
 Later rounds re-verify the delta plus every previously failing line, ids first.
