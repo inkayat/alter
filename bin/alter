@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+# alter - the alter worker agent's command line.
+#
+# Usage:
+#   alter install [--verify]     link alter's skills and this command (see install.sh)
+#   alter update                 fast-forward this checkout, then install and verify
+#   alter check                  run the repository's structural checks
+#   alter lesson list   [--repo OWNER/NAME] [--all]
+#   alter lesson note   "<trigger>" --class <slug> --task <id> --evidence "<text>"
+#                       [--irreversible] [--repo OWNER/NAME]
+#   alter lesson show   <slug> [--repo OWNER/NAME]
+#   alter lesson next-id
+#
+# Observations are counted as GitHub issues labelled alter-observation in the
+# target repository (default: this checkout's origin), so every machine adds to
+# the same count. One issue per class slug; each evidence entry carries a task
+# id, and only distinct task ids count toward the threshold of two (one when
+# --irreversible). Without a working `gh`, observations fall back to files under
+# $ALTER_HOME/observations (default ~/.local/state/alter), local to this machine.
+#
+# `note` never edits a skill. When it prints `threshold: reached`, the
+# orchestrator opens a learn-mode task (skills/alter/references/learning-loop.md).
+set -u
+
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in /*) self=$target ;; *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;; esac
+done
+ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
+ALTER_HOME="${ALTER_HOME:-$HOME/.local/state/alter}"
+LABEL=alter-observation
+THRESHOLD=2
+
+die() { printf 'alter: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -u$/p' "$self" | sed -e 's/^# \{0,1\}//' -e '/^set -u$/d'; }
+
+default_repo() {
+  local url
+  [ -z "${ALTER_LESSON_REPO:-}" ] || { printf '%s' "$ALTER_LESSON_REPO"; return; }
+  url=$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)
+  url=${url%.git}
+  case $url in
+    *github.com[:/]*) printf '%s' "${url##*github.com[:/]}" ;;
+    *) printf 'inkayat/alter' ;;
+  esac
+}
+
+valid_slug() { printf '%s' "$1" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' && [ "${#1}" -le 60 ]; }
+valid_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
+valid_task() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._:-]{1,80}$'; }
+
+gh_ok() {
+  [ -z "${ALTER_LESSON_LOCAL:-}" ] || return 1
+  command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
+}
+
+today() { date -u +%Y-%m-%d; }
+host() { hostname -s 2>/dev/null || hostname 2>/dev/null || printf unknown-host; }
+
+evidence_entry() { # <task> <text>
+  printf '<!-- alter-evidence task=%s -->\n- task `%s` - %s - %s: %s\n' "$1" "$1" "$(today)" "$(host)" "$2"
+}
+
+# distinct_tasks reads text on stdin and prints the number of distinct task ids.
+distinct_tasks() { grep -o '<!-- alter-evidence task=[^ ]* -->' | sort -u | wc -l | tr -d ' '; }
+
+report_threshold() { # <count> <irreversible yes|no>
+  printf 'distinct tasks: %s\n' "$1"
+  if [ "$2" = yes ] || [ "$1" -ge "$THRESHOLD" ]; then
+    printf 'threshold: reached - ask the orchestrator for a learn task on this slug\n'
+  else
+    printf 'threshold: not yet (%s/%s)\n' "$1" "$THRESHOLD"
+  fi
+}
+
+local_file() { printf '%s/observations/%s/%s.md' "$ALTER_HOME" "$(printf '%s' "$1" | tr '/' '_')" "$2"; }
+
+# --- GitHub-backed store ------------------------------------------------------
+gh_find() { # <repo> <slug> -> prints the issue number, or nothing
+  gh issue list -R "$1" --label "$LABEL" --state all --limit 500 --json number,title \
+    | jq -r --arg p "[obs:$2] " 'map(select(.title | startswith($p))) | sort_by(.number) | .[0].number // empty'
+}
+
+gh_text() { # <repo> <number> -> body and comments
+  gh issue view "$2" -R "$1" --json body,comments | jq -r '.body, (.comments[].body)'
+}
+
+lesson_note() {
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n text count file
+  repo=$(default_repo)
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --class) slug=${2:-}; shift 2 ;;
+      --task) task=${2:-}; shift 2 ;;
+      --evidence) evidence=${2:-}; shift 2 ;;
+      --repo) repo=${2:-}; shift 2 ;;
+      --irreversible) irreversible=yes; shift ;;
+      -*) die "lesson note: unknown option $1" ;;
+      *) [ -z "$trigger" ] || die 'lesson note: one trigger, quoted'; trigger=$1; shift ;;
+    esac
+  done
+  [ -n "$trigger" ] || die 'lesson note: a quoted trigger is required'
+  valid_slug "$slug" || die 'lesson note: --class <kebab-case slug, at most 60 chars> is required'
+  valid_task "$task" || die 'lesson note: --task <id> is required (letters, digits, . _ : -)'
+  [ -n "$evidence" ] || die 'lesson note: --evidence "<what happened, what it cost>" is required'
+  valid_repo "$repo" || die "lesson note: bad --repo $repo"
+
+  if gh_ok; then
+    gh label create "$LABEL" -R "$repo" --color 5319e7 --description 'alter: counted observation' >/dev/null 2>&1 || true
+    n=$(gh_find "$repo" "$slug") || die "cannot search issues in $repo"
+    if [ -z "$n" ]; then
+      text=$(printf '<!-- alter-observation v1 slug=%s irreversible=%s -->\n**Trigger:** %s\n\n**Irreversible:** %s\n\n### Evidence\n\n%s\n' \
+        "$slug" "$irreversible" "$trigger" "$irreversible" "$(evidence_entry "$task" "$evidence")")
+      gh issue create -R "$repo" --label "$LABEL" --title "[obs:$slug] $trigger" --body "$text" >/dev/null \
+        || die "cannot create the observation issue in $repo"
+      n=$(gh_find "$repo" "$slug")
+      printf 'recorded: new observation %s#%s (%s)\n' "$repo" "$n" "$slug"
+    else
+      if gh_text "$repo" "$n" | grep -q "<!-- alter-evidence task=$task -->"; then
+        printf 'recorded: task %s is already counted on %s#%s; nothing added\n' "$task" "$repo" "$n"
+      else
+        gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
+          || die "cannot add evidence to $repo#$n"
+        if [ "$(gh issue view "$n" -R "$repo" --json state -q .state)" = CLOSED ]; then
+          gh issue reopen "$n" -R "$repo" >/dev/null 2>&1 || true
+          gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
+          gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1 || true
+          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+        fi
+        printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
+      fi
+    fi
+    gh_text "$repo" "$n" | grep -q 'irreversible=yes' && irreversible=yes
+    count=$(gh_text "$repo" "$n" | distinct_tasks)
+  else
+    file=$(local_file "$repo" "$slug")
+    mkdir -p "$(dirname "$file")" || die "cannot write under $ALTER_HOME"
+    if [ ! -f "$file" ]; then
+      printf '<!-- alter-observation v1 slug=%s irreversible=%s -->\n# [obs:%s] %s\n\n' "$slug" "$irreversible" "$slug" "$trigger" > "$file"
+    fi
+    if grep -q "<!-- alter-evidence task=$task -->" "$file"; then
+      printf 'recorded: task %s is already counted in %s; nothing added\n' "$task" "$file"
+    else
+      evidence_entry "$task" "$evidence" >> "$file"
+      [ "$irreversible" = no ] || sed -i.bak 's/irreversible=no/irreversible=yes/' "$file" && rm -f "$file.bak"
+      printf 'recorded: %s (local only: gh is unavailable or not signed in)\n' "$file"
+    fi
+    grep -q 'irreversible=yes' "$file" && irreversible=yes
+    count=$(distinct_tasks < "$file")
+  fi
+  report_threshold "$count" "$irreversible"
+}
+
+lesson_list() {
+  local repo all=0 dir f state
+  repo=$(default_repo)
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --repo) repo=${2:-}; shift 2 ;;
+      --all) all=1; shift ;;
+      *) die "lesson list: unknown argument $1" ;;
+    esac
+  done
+  valid_repo "$repo" || die "lesson list: bad --repo $repo"
+  if gh_ok; then
+    if [ "$all" -eq 1 ]; then state=all; else state=open; fi
+    gh issue list -R "$repo" --label "$LABEL" --state "$state" --limit 500 --json number,title,state \
+      | jq -r '.[] | "#\(.number)\t\(.state)\t\(.title)"'
+  else
+    dir="$ALTER_HOME/observations/$(printf '%s' "$repo" | tr '/' '_')"
+    [ -d "$dir" ] || return 0
+    for f in "$dir"/*.md; do
+      [ -f "$f" ] || continue
+      printf 'local\t%s\t%s tasks\n' "$(sed -n '2s/^# //p' "$f")" "$(distinct_tasks < "$f")"
+    done
+  fi
+}
+
+lesson_show() {
+  local repo slug='' n text irreversible=no
+  repo=$(default_repo)
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --repo) repo=${2:-}; shift 2 ;;
+      -*) die "lesson show: unknown option $1" ;;
+      *) slug=$1; shift ;;
+    esac
+  done
+  valid_slug "$slug" || die 'lesson show: <slug> is required'
+  if gh_ok; then
+    n=$(gh_find "$repo" "$slug")
+    [ -n "$n" ] || die "no observation $slug in $repo"
+    gh issue view "$n" -R "$repo" --json url,title,state -q '"\(.title)\nurl: \(.url)\nstate: \(.state)"'
+    text=$(gh_text "$repo" "$n")
+  else
+    [ -f "$(local_file "$repo" "$slug")" ] || die "no local observation $slug for $repo"
+    text=$(cat "$(local_file "$repo" "$slug")")
+    printf 'local: %s\n' "$(local_file "$repo" "$slug")"
+  fi
+  printf '%s\n' "$text" | grep -q 'irreversible=yes' && irreversible=yes
+  printf 'irreversible: %s\n\n' "$irreversible"
+  printf '%s\n' "$text" | grep -v '^<!-- ' | sed '/^$/N;/^\n$/D'
+  printf '\n'
+  report_threshold "$(printf '%s\n' "$text" | distinct_tasks)" "$irreversible"
+}
+
+lesson_next_id() {
+  local max
+  max=$( { grep -ho 'L-[0-9][0-9][0-9]' "$ROOT/skills/alter/SKILL.md" 2>/dev/null
+           for f in "$ROOT"/evals/scenarios/L-[0-9][0-9][0-9].json; do [ -e "$f" ] && basename "$f"; done; } \
+         | sed 's/L-0*//' | sort -n | tail -1)
+  printf 'L-%03d\n' "$(( ${max:-0} + 1 ))"
+}
+
+update() {
+  local branch upstream
+  [ -z "$(git -C "$ROOT" status --porcelain)" ] || die "update: $ROOT has local changes; commit or stash them first"
+  branch=$(git -C "$ROOT" symbolic-ref --quiet --short HEAD) || die 'update: detached HEAD'
+  upstream=$(git -C "$ROOT" rev-parse --abbrev-ref '@{upstream}' 2>/dev/null) || die "update: $branch has no upstream"
+  git -C "$ROOT" fetch -q || die 'update: fetch failed'
+  git -C "$ROOT" merge-base --is-ancestor HEAD "$upstream" || die "update: $branch has commits not on $upstream; refusing"
+  git -C "$ROOT" merge -q --ff-only "$upstream" || die 'update: fast-forward failed'
+  printf 'alter at %s\n' "$(git -C "$ROOT" rev-parse --short HEAD)"
+  "$ROOT/install.sh" || die 'update: install failed'
+  "$ROOT/install.sh" --verify || die 'update: verify reported drift'
+  printf 'alter update complete. Running crewmates keep the skill they loaded; new tasks get this one.\n'
+}
+
+case ${1:-} in
+  install) shift; exec "$ROOT/install.sh" "$@" ;;
+  update) update ;;
+  check) exec python3 "$ROOT/scripts/check.py" ;;
+  lesson)
+    shift
+    case ${1:-} in
+      note) shift; lesson_note "$@" ;;
+      list) shift; lesson_list "$@" ;;
+      show) shift; lesson_show "$@" ;;
+      next-id) lesson_next_id ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

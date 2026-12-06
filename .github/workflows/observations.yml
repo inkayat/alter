@@ -1,0 +1,25 @@
+name: Close promoted observations
+
+# Human-merged lesson PRs (the auto-merge path closes its own observations,
+# because a merge made with the workflow token starts no further workflows).
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  close:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: scripts/close-observations.sh "$PR"

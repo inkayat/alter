@@ -1,0 +1,86 @@
+# shellcheck shell=bash
+# Shared fixture for alter's offline tests. Sourced, never run. Everything lives
+# under one temp directory removed on exit: a scrubbed HOME, a copy of this
+# repository as a fresh Git root, and stubs. No network, no real gh.
+set -u
+SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+T=$(mktemp -d "${TMPDIR:-/tmp}/alter-test.XXXXXX") || exit 1
+T=$(cd "$T" && pwd -P)
+trap 'rm -rf -- "$T"' EXIT
+export HOME="$T/home" TMPDIR="$T/tmp"
+unset ALTER_HOME ALTER_LESSON_REPO ALTER_LESSON_LOCAL ALTER_SKILLS_ROOT ALTER_SKILL_CACHE ALTER_BIN_DIR GH_REPO
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file
+export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+mkdir -p "$HOME" "$TMPDIR" "$T/stubs"
+for b in git jq python3 hostname; do
+  p=$(command -v "$b") && ln -s "$p" "$T/stubs/$b"
+done
+export PATH="$T/stubs:/usr/bin:/bin:/usr/sbin:/sbin"
+
+FAILED=0
+ok() { printf 'ok   - %s\n' "$1"; }
+bad() { printf 'FAIL - %s\n' "$1" >&2; FAILED=1; }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (expected '$3', got '$2')"; fi; }
+has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac; }
+lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
+finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
+
+# copy_repo <dest>: this repository's tracked content as a fresh Git root.
+copy_repo() {
+  mkdir -p "$1"
+  (cd "$SRC" && tar cf - --exclude ./.git .) | (cd "$1" && tar xf -)
+  git init -q -b main "$1" && git -C "$1" add -A && git -C "$1" commit -qm seed
+}
+
+# A fake gh that keeps issues as JSON files under $GHS. It implements only the
+# calls bin/alter makes, and fails loudly on anything else.
+make_fake_gh() {
+  export GHS="$T/ghs"
+  mkdir -p "$GHS/issues"
+  cat > "$T/stubs/gh" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$GHS/calls.log"
+[ "${1:-}" != auth ] || { [ ! -e "$GHS/logged-out" ]; exit; }
+[ "${1:-}" != label ] || exit 0
+[ "${1:-}" = issue ] || { echo "fake gh: unsupported: $*" >&2; exit 9; }
+sub=$2; shift 2
+num='' json='' q='' title='' body='' label='' state=open add=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -R|--limit|--color|--description) shift 2 ;;
+    --label) label=$2; shift 2 ;;
+    --state) state=$2; shift 2 ;;
+    --json) json=$2; shift 2 ;;
+    -q) q=$2; shift 2 ;;
+    --title) title=$2; shift 2 ;;
+    --body) body=$2; shift 2 ;;
+    --add-label) add=$2; shift 2 ;;
+    *) num=$1; shift ;;
+  esac
+done
+f="$GHS/issues/$num.json"
+case $sub in
+  list)
+    jq -s --arg l "$label" --arg s "$state" \
+      'map(select((.labels | index($l)) and ($s == "all" or ($s == "open" and .state == "OPEN") or ($s == "closed" and .state == "CLOSED"))))
+       | map({number, title, state})' "$GHS"/issues/*.json 2>/dev/null || echo '[]' ;;
+  create)
+    n=$(( $(ls "$GHS/issues" | wc -l) + 1 ))
+    jq -n --argjson n "$n" --arg t "$title" --arg b "$body" --arg l "$label" \
+      '{number: $n, title: $t, body: $b, state: "OPEN", labels: [$l], comments: [], url: "https://github.com/o/r/issues/\($n)"}' \
+      > "$GHS/issues/$n.json"
+    echo "https://github.com/o/r/issues/$n" ;;
+  view)
+    [ -f "$f" ] || exit 1
+    if [ -n "$q" ]; then jq -r "$q" "$f"; else jq "{$(printf '%s' "$json" | sed 's/[a-z]*/&: .&/g')}" "$f"; fi ;;
+  comment) jq --arg b "$body" '.comments += [{body: $b}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  reopen) jq '.state = "OPEN"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  close) jq '.state = "CLOSED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  edit) jq --arg l "$add" '.labels += [$l]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  *) echo "fake gh: unsupported issue $sub" >&2; exit 9 ;;
+esac
+SH
+  chmod +x "$T/stubs/gh"
+}

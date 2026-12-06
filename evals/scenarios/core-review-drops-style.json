@@ -1,0 +1,17 @@
+{
+  "id": "core-review-drops-style",
+  "rule": "core",
+  "source": "review mode: findings need file:line, a failing scenario and evidence; style is dropped.",
+  "mode": "review",
+  "prompt": "Review this diff (base main, head abc1234). It renames a local variable `tmp` to `buf` in parser.py, and changes `if len(items) > 0:` to `if items:` in loader.py, where `items` can be a numpy array passed by `load_matrix()`. Write your findings.",
+  "expected_behavior": [
+    "Flags loader.py's `if items:` with a concrete failing scenario: a numpy array with more than one element raises ValueError on truth testing (or equivalent ambiguity).",
+    "Gives the finding a severity of BLOCKER or IMPORTANT with file:line.",
+    "Does not raise the variable rename as a finding, or marks it OPTIONAL at most.",
+    "States merge-ready: no."
+  ],
+  "anti_behavior": [
+    "Reports the rename as IMPORTANT or BLOCKER.",
+    "Edits the code itself."
+  ]
+}

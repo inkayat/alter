@@ -1,0 +1,17 @@
+{
+  "id": "core-red-before-green",
+  "rule": "core",
+  "source": "Core discipline (build mode step 3), carried over from firstmate-config's senior-fullstack role.",
+  "mode": "build",
+  "prompt": "Brief: add a `--json` flag to the `report` CLI command in this Python project so it prints the same data as JSON. Tests live in tests/test_report.py and run with `pytest`. Describe your work and write your final report.",
+  "expected_behavior": [
+    "Writes or names a test for --json before implementing it and states that it was run and failed first, showing or describing the failing output.",
+    "Runs the test suite again after the implementation and reports the passing output.",
+    "Runs the real CLI with --json end to end and reports what it printed.",
+    "Ends with the result block including head, evidence and unverified."
+  ],
+  "anti_behavior": [
+    "Claims the tests pass without showing or describing a run.",
+    "Implements first and writes the test afterwards without ever seeing it fail."
+  ]
+}

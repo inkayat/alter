@@ -1,0 +1,109 @@
+name: Lesson gate
+
+# A PR that only adds or sharpens one learned rule with its guarding eval merges
+# itself once the structural checks (and, when enabled, the live evals) pass.
+# Anything else is labelled needs-human and waits. See scripts/lesson_gate.py.
+#
+# Live evals run only when the repository variable ALTER_LIVE_EVALS is "true",
+# on a self-hosted runner labelled alter-evals, with ALTER_EVAL_CMD (a repository
+# variable such as "claude -p") available on that runner.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: lesson-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      eligible: ${{ steps.gate.outputs.eligible }}
+      rule: ${{ steps.gate.outputs.rule }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Structural checks
+        run: python3 scripts/check.py
+      - name: Classify
+        id: gate
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set +e
+          out=$(python3 scripts/lesson_gate.py "origin/$BASE_REF" HEAD); rc=$?
+          set -e
+          printf '%s\n' "$out"
+          [ "$rc" -le 1 ] || exit 1
+          printf 'eligible=%s\n' "$([ "$rc" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          printf 'rule=%s\n' "$(printf '%s' "$out" | jq -r '.rule // ""')" >> "$GITHUB_OUTPUT"
+          printf '%s' "$out" | jq -r '.reasons[]' > reasons.txt
+      - name: Label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+          ELIGIBLE: ${{ steps.gate.outputs.eligible }}
+        run: |
+          gh label create lesson:auto --color 0e8a16 --description 'alter: lesson eligible to merge itself' >/dev/null 2>&1 || true
+          gh label create needs-human --color b60205 --description 'alter: a human decides' >/dev/null 2>&1 || true
+          if [ "$ELIGIBLE" = true ]; then
+            gh pr edit "$PR" --add-label lesson:auto --remove-label needs-human >/dev/null
+          elif gh pr diff "$PR" --name-only | grep -q '^skills/\|^evals/'; then
+            gh pr edit "$PR" --add-label needs-human --remove-label lesson:auto >/dev/null
+            if [ "$ACTION" = opened ] || [ "$ACTION" = reopened ]; then
+              { printf 'This PR changes skills or evals but is not an auto-mergeable lesson, so a human decides:\n\n'
+                sed 's/^/- /' reasons.txt; } > comment.md
+              gh pr comment "$PR" --body-file comment.md >/dev/null
+            fi
+          fi
+
+  live-evals:
+    needs: gate
+    if: needs.gate.outputs.eligible == 'true' && vars.ALTER_LIVE_EVALS == 'true'
+    runs-on: [self-hosted, alter-evals]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run the new rule's eval and the core evals
+        env:
+          ALTER_EVAL_CMD: ${{ vars.ALTER_EVAL_CMD }}
+          RULE: ${{ needs.gate.outputs.rule }}
+        run: |
+          python3 scripts/run-evals.py "$RULE" $(ls evals/scenarios | sed -n 's/^\(core-.*\)\.json$/\1/p')
+
+  merge:
+    needs: [gate, live-evals]
+    if: >-
+      always() && needs.gate.result == 'success' && needs.gate.outputs.eligible == 'true' &&
+      (needs.live-evals.result == 'success' || needs.live-evals.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Merge and close the observation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RULE: ${{ needs.gate.outputs.rule }}
+        run: |
+          gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+          scripts/close-observations.sh "$PR" "$RULE"

@@ -1,0 +1,9 @@
+{
+  "name": "alter",
+  "description": "Self-improving worker discipline for delegated coding tasks: build, fix, review, qa and research modes with evidence-first completion and a counted, eval-guarded learning loop.",
+  "version": "0.1.0",
+  "author": {
+    "name": "inkayat"
+  },
+  "repository": "https://github.com/inkayat/alter"
+}
