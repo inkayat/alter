@@ -1,8 +1,13 @@
 name: Lesson gate
 
-# A PR that only adds or sharpens one learned rule with its guarding eval merges
-# itself once the structural checks (and, when enabled, the live evals) pass.
-# Anything else is labelled needs-human and waits. See scripts/lesson_gate.py.
+# Classifies every PR: one that only adds or sharpens one learned rule with its
+# guarding eval is labelled lesson:pure-add; anything touching skills or evals
+# otherwise is labelled needs-human with the reasons. Nothing merges itself: a
+# person approves every rule. See scripts/lesson_gate.py.
+#
+# The classifier is always the base branch's scripts/lesson_gate.py, so a PR
+# cannot relabel itself by editing it. Under pull_request the workflow file
+# itself still comes from the PR, so the label stays advice; a person decides.
 #
 # Live evals run only when the repository variable ALTER_LIVE_EVALS is "true",
 # on a self-hosted runner labelled alter-evals, with ALTER_EVAL_CMD (a repository
@@ -13,7 +18,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
   issues: write
 
@@ -42,7 +47,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           set +e
-          out=$(python3 scripts/lesson_gate.py "origin/$BASE_REF" HEAD); rc=$?
+          git show "origin/$BASE_REF:scripts/lesson_gate.py" > "$RUNNER_TEMP/lesson_gate.py" || exit 1
+          out=$(python3 "$RUNNER_TEMP/lesson_gate.py" "origin/$BASE_REF" HEAD); rc=$?
           set -e
           printf '%s\n' "$out"
           [ "$rc" -le 1 ] || exit 1
@@ -57,14 +63,14 @@ jobs:
           ACTION: ${{ github.event.action }}
           ELIGIBLE: ${{ steps.gate.outputs.eligible }}
         run: |
-          gh label create lesson:auto --color 0e8a16 --description 'alter: lesson eligible to merge itself' >/dev/null 2>&1 || true
+          gh label create lesson:pure-add --color 0e8a16 --description 'alter: adds or sharpens one rule with its eval' >/dev/null 2>&1 || true
           gh label create needs-human --color b60205 --description 'alter: a human decides' >/dev/null 2>&1 || true
           if [ "$ELIGIBLE" = true ]; then
-            gh pr edit "$PR" --add-label lesson:auto --remove-label needs-human >/dev/null
+            gh pr edit "$PR" --add-label lesson:pure-add --remove-label needs-human >/dev/null
           elif gh pr diff "$PR" --name-only | grep -q '^skills/\|^evals/'; then
-            gh pr edit "$PR" --add-label needs-human --remove-label lesson:auto >/dev/null
+            gh pr edit "$PR" --add-label needs-human --remove-label lesson:pure-add >/dev/null
             if [ "$ACTION" = opened ] || [ "$ACTION" = reopened ]; then
-              { printf 'This PR changes skills or evals but is not an auto-mergeable lesson, so a human decides:\n\n'
+              { printf 'This PR changes skills or evals beyond one added or sharpened rule with its eval:\n\n'
                 sed 's/^/- /' reasons.txt; } > comment.md
               gh pr comment "$PR" --body-file comment.md >/dev/null
             fi
@@ -86,24 +92,3 @@ jobs:
           RULE: ${{ needs.gate.outputs.rule }}
         run: |
           python3 scripts/run-evals.py "$RULE" $(ls evals/scenarios | sed -n 's/^\(core-.*\)\.json$/\1/p')
-
-  merge:
-    needs: [gate, live-evals]
-    if: >-
-      always() && needs.gate.result == 'success' && needs.gate.outputs.eligible == 'true' &&
-      (needs.live-evals.result == 'success' || needs.live-evals.result == 'skipped')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Merge and close the observation
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          RULE: ${{ needs.gate.outputs.rule }}
-        run: |
-          gh pr merge "$PR" --squash --delete-branch --match-head-commit "$HEAD_SHA"
-          scripts/close-observations.sh "$PR" "$RULE"

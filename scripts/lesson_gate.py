@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Decide whether a PR may auto-merge as a learned lesson.
+"""Classify whether a PR is a pure learned lesson (it never merges anything).
 
 Usage: lesson_gate.py <base-ref> <head-ref>   (run inside the alter checkout)
 
 Prints one JSON object {"eligible": bool, "kind": ..., "rule": ..., "reasons": [...]}
-and exits 0 when eligible, 1 when a human must decide, 2 on a usage or git error.
+and exits 0 for a pure add/sharpen lesson, 1 for anything else, 2 on a usage or
+git error. A person merges either way; the label tells them which review it needs.
 
 Eligible means all of:
 - the diff touches only skills/alter/SKILL.md and evals/scenarios/L-*.json;
@@ -17,8 +18,8 @@ Eligible means all of:
   expected/anti behavior lists keep every previous entry.
 
 Anything else (deleted or reworded rules, core text, references, scripts,
-workflows, two rules at once) needs a human: the loop may add or sharpen,
-never relax.
+workflows, two rules at once) needs a closer review: the loop may add or
+sharpen, never relax.
 """
 import json
 import re

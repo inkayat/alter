@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# lesson - run `alter lesson ...` from inside any task, without alter on PATH.
+# ~/.agents/skills/alter is a link into the alter checkout; resolve this file's
+# physical location and hand off to the checkout's bin/alter.
+#   ~/.agents/skills/alter/scripts/lesson note "<trigger>" --class <slug> --task <id> --evidence "<text>"
+#   ~/.agents/skills/alter/scripts/lesson list | show <slug> | next-id
+# Tasks record locally only: ALTER_LESSON_LOCAL=1 makes bin/alter refuse
+# --shared. Sharing an observation is a person's deliberate call to bin/alter.
+set -u
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in /*) self=$target ;; *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;; esac
+done
+dir=$(cd -P "$(dirname "$self")" && pwd -P) || exit 1
+ALTER_LESSON_LOCAL=1 exec "$dir/../../../bin/alter" lesson "$@"

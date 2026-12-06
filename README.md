@@ -12,21 +12,62 @@ it works the same under Pi, OMP, Claude Code or any harness that can read a file
 ## Install
 
 ```sh
-git clone https://github.com/inkayat/alter ~/Developer/tools/alter
+git clone https://github.com/inkayat/alter.git ~/Developer/tools/alter
 ~/Developer/tools/alter/install.sh          # --verify for a read-only drift report
 ```
 
 This links `skills/alter`, `skills/qa-acceptance` and the pinned shared skills
-(`skills/external.lock`) into `~/.agents/skills`, and `bin/alter` into
-`~/.local/bin`. On a FirstMate machine you do not need to do this by hand:
+(`skills/external.lock`) into `~/.agents/skills`. It puts **nothing on PATH**: the
+name `alter` may already belong to another tool on the machine, so the command is
+always called by path (`~/Developer/tools/alter/bin/alter`), and tasks use
+`~/.agents/skills/alter/scripts/lesson`. Its machine-local directories are its
+own (`~/.local/share/alter-agent` for the pack cache, `~/.local/state/alter-agent`
+for observations), never a directory another tool called alter may use.
+`./install.sh --uninstall` removes exactly the links this checkout installs: each
+known name, only while it still points where this checkout put it. Your own
+aliases, even into this checkout or the pack cache, stay. A name it needs that
+something else already occupies is left alone and reported as a failure, so
+`--verify` never passes without the skills alter needs. A pack that cannot
+reach its pinned commit, or whose cached checkout has local changes or untracked
+files (a missing `references` directory included), is reported and takes over
+no link; a pin change never moves such a cache, and nothing in it is discarded.
+Untracked files count whatever `status.showUntrackedFiles` says (`git -C <cache>
+status --short --untracked-files=normal` lists what was found). The report gives
+one remedy that keeps everything before anything is replaced: move the whole
+checkout - its history, staged changes and untracked files - out of the cache
+(it names `~/.local/share/alter-agent/skills-kept/<pack>-<time>-<pid>`), then
+run `./install.sh`, which clones a fresh copy at the pin. Take what you need
+from the kept checkout; anything copied back into the cache counts as a local
+change again.
+The installer is not transactional: one that fails partway keeps the links it had
+already set and reports the rest, so fix the cause and run it again. On a
+FirstMate machine, firstmate-config's `./install.sh --rollback` undoes the link
+changes made during its own runs.
+
+**Upgrading from an earlier alter.** Earlier versions kept the pack cache in
+`~/.local/share/alter/skills-src` and observations in `~/.local/state/alter`. The
+installer hands each skill link it made there over to the new cache (same name,
+same skill, once the new copy is at its pinned commit; the old link is put back
+if relinking fails) and never reads, moves or deletes anything else in those
+directories, which may belong to another tool. Earlier observations are not
+moved; to keep counting them, copy them deliberately with
+`bin/alter lesson import ~/.local/state/alter/observations` (only files shaped
+like alter observations in real directories, never over or through an existing
+entry; an interrupted import leaves no partial copy; delete a copy to undo it).
+
+On a FirstMate machine you do not need to do any of this by hand:
 firstmate-config's `install.sh` (and so `fm update`) clones this repository into
 `ALTER_ROOT` (default `~/Developer/tools/alter`) when it is missing and runs this
-installer.
-
-`fm update` fast-forwards this checkout together with FirstMate and
-firstmate-config (same guards: clean, an upstream, no local-only commits) and
-reconciles it. `alter update` does the same for alter alone. Running crewmates
-keep the skill they loaded; new tasks get the new one.
+installer, but only after it has checked that the checkout is clean, comes from
+exactly this repository's `main`, and contains the alter revision
+firstmate-config was reviewed against. That origin check is literal: a checkout
+whose origin is `https://github.com/inkayat/alter` (no `.git`) or an SSH URL is
+refused until you set it with
+`git remote set-url origin https://github.com/inkayat/alter.git`. `fm update`
+fast-forwards it together with FirstMate and firstmate-config (same guards:
+clean, an upstream, no local-only commits); `bin/alter update` does the same for
+alter alone. Running crewmates keep the skill they loaded; new tasks get the new
+one.
 
 ## Modes
 
@@ -45,55 +86,76 @@ mode shares, the report block, the learning trigger and the learned rules.
 ## How alter improves itself
 
 ```
-miss during a task ──► alter lesson note ──► GitHub issue [obs:<slug>] (one per class)
-                                                │ evidence comments, distinct task ids counted
+miss during a task ──► scripts/lesson note ──► local observation file (one per class, this machine)
+                                                │ distinct task ids counted
                     2 distinct tasks, or 1 irreversible ──► "threshold: reached"
                                                 │
 Captain opens a learn task on this repo ──► one rule in SKILL.md §5 + evals/scenarios/L-nnn.json
+                                            (generic rule, synthetic eval; the evidence stays local)
                                                 │
-                     PR ──► lesson gate ──► only adds or sharpens one rule with its eval?
-                                   yes ──► checks (+ live evals) pass ──► merges itself, closes the issue
-                                   no  ──► needs-human label, a person decides
+                     PR ──► lesson gate labels it ──► lesson:pure-add  (one rule added or sharpened, with its eval)
+                                                  └─► needs-human     (anything else, with the reasons)
+                     a person reviews and merges; nothing merges itself, and no
+                     orchestrator merges one on its own or under away authority
 ```
 
 The design follows the self-improvement loop of
 [senior-engineering-partner](https://github.com/bjgreenberg/senior-engineering-partner):
 instances are counted on disk rather than remembered, two instances make a pattern,
 an irreversible cost needs only one, every rule ships with an eval that would have
-caught the original miss, one rule per PR, and the loop may add or sharpen but never
-relax. The difference is consent: here a pure add/sharpen merges itself after checks
-(`scripts/lesson_gate.py` decides mechanically), while deleting, rewording or
-carving an exception out of a rule always waits for a human.
+caught the original miss, one rule per PR, the loop may add or sharpen but never
+relax, and a person approves every rule. `scripts/lesson_gate.py` only tells the
+reviewer which kind of change it is; the gate always runs the base branch's copy
+of it, so a PR cannot relabel itself by editing the classifier. The label is
+advice: the workflow file itself comes from the PR, and a person decides.
 
-Most observations are recorded mechanically: firstmate-config's `fm-retro-scan`
-reads FirstMate's fleet ledger every few hours and notes worker-craft lessons
-here. The same command also keeps the Captain's own lessons, locally on each
-machine (`ALTER_LESSON_LOCAL=1 ... --repo local/captain`); those become lines in
-that machine's `data/captain.md`, not PRs.
+A learn PR is public before anyone reviews it, so it carries only a generic rule,
+a synthetic eval and non-identifying provenance (`local:<slug>`); the origin story
+goes to the orchestrator, not into the repository. Publishing any real incident
+detail needs the owner's explicit permission first
+([learning-loop.md](skills/alter/references/learning-loop.md)).
+
+**Observations stay on the machine.** Worker output can carry project names, paths
+or customer data, and this repository is public, so the default store is a file
+under `~/.local/state/alter-agent`. Evidence entries carry the task id and date,
+not the host name. firstmate-config's `fm-retro-scan` records most of them
+mechanically from FirstMate's fleet ledger, and keeps the Captain's own lessons
+in a separate local namespace (`--repo local/captain`). The task wrapper always
+records locally.
 
 ```sh
-alter lesson list                         # open observations (reuse a slug before adding one)
-alter lesson note "<trigger>" --class <slug> --task <task id> --evidence "<what, cost>" [--irreversible]
-alter lesson show <slug>                  # evidence and threshold, for a learn task
-alter lesson next-id                      # next free L-nnn
+~/.agents/skills/alter/scripts/lesson list          # open observations (reuse a slug)
+~/.agents/skills/alter/scripts/lesson note "<trigger>" --class <slug> --task <id> --evidence "<what, cost>" [--irreversible]
+~/.agents/skills/alter/scripts/lesson show <slug>   # evidence and threshold, for a learn task
+~/.agents/skills/alter/scripts/lesson next-id       # next free L-nnn
 ```
 
-Without a signed-in `gh`, observations fall back to `~/.local/state/alter`, local to
-that machine.
+`--shared`, typed by a person on each call to `bin/alter`, counts across machines
+as GitHub issues in this repository instead. There is no environment switch for
+it, so an inherited variable can never publish; `ALTER_LESSON_LOCAL=1` and the task
+wrapper refuse it. Only issues and comments by trusted accounts count
+(`ALTER_LESSON_TRUSTED`, default the repository owner), so a stranger's comment can
+neither add to a count nor reach a learn task; account provenance is not proof that
+a person wrote the text. A failed GitHub call stops the command instead of reading
+as an empty store. Use it only with a private repository or with evidence you are
+willing to publish.
 
 ## One-time setup
 
-1. **Repository settings → Actions → General:** workflow permissions *Read and
-   write*, and *Allow GitHub Actions to create and approve pull requests*. If `main`
-   is protected, the lesson gate's merge must be allowed (no required human review
-   for it), or every lesson waits for you.
+1. **No repository setting needs to change.** Each workflow declares the
+   permissions it uses (the lesson gate labels PRs; the observations workflow
+   closes shared issues), so the repository default can stay read-only. Nothing
+   merges itself; protecting `main` with a required review is optional.
 2. **Register this repo as a FirstMate project** on each Captain machine, so a
    learn task has a project to run in and ships through FirstMate's normal
-   direct-PR flow.
+   direct-PR flow. Give it a name no other project on that machine uses (for
+   example `alter-agent`); never rename, re-point or replace an existing project
+   that happens to be called alter. Keep that project checkout separate from
+   `ALTER_ROOT`, the checkout this machine runs.
 3. **Optional live evals** on the home server's self-hosted runner: give the runner
    the label `alter-evals`, then set repository variables `ALTER_LIVE_EVALS=true` and
-   `ALTER_EVAL_CMD` (for example `claude -p`). An eligible lesson then also has to
-   pass its own eval and the core evals before it merges.
+   `ALTER_EVAL_CMD` (for example `claude -p`). A pure-add lesson PR then also runs
+   its own eval and the core evals, so you see the result before you merge.
 
 ## Layout and checks
 
@@ -104,9 +166,9 @@ that machine.
 | `skills/external.lock` | shared skills pinned by commit |
 | `evals/` | scenario schema and scenarios (`core-*` for always-on rules, `L-nnn` per learned rule) |
 | `scripts/check.py` | structural checks (CI and `alter check`) |
-| `scripts/lesson_gate.py` | add/sharpen-only classifier behind auto-merge |
+| `scripts/lesson_gate.py` | labels a PR as a pure add/sharpen lesson or not; merges nothing |
 | `scripts/run-evals.py` | opt-in live evals (`ALTER_EVAL_CMD`) |
-| `tests/` | offline tests: install, lesson counting (fake gh), lesson gate |
+| `tests/` | offline tests: install/uninstall, lesson counting (local and fake gh), lesson gate |
 
 ```sh
 python3 scripts/check.py && for t in tests/*.sh; do /bin/bash "$t" || break; done

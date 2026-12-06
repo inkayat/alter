@@ -83,18 +83,30 @@ At every closure point - task done, a gate or check failed, a reviewer or QA fin
 came back, the orchestrator corrected you - ask once: *did this cost time or quality
 in a way a rule here would have prevented?* If not, say nothing.
 
-If yes:
+If yes, use the lesson wrapper `scripts/lesson` in this skill's directory
+(`~/.agents/skills/alter/scripts/lesson` on a default install, or whatever path the
+brief gives; there is no `alter` on PATH):
 
-1. Run `alter lesson list` and reuse the slug of a matching observation, or pick a new
-   short kebab-case slug for the *class* of miss (not this instance).
-2. Run `alter lesson note "<trigger: the situation that will recur>" --class <slug>
-   --task <task id> --evidence "<what happened, what it cost>"` (add `--irreversible`
-   for data loss, leaked secrets or unrecoverable history).
-3. If it prints `threshold: reached`, put the slug in your report's `lesson:` line; the
-   orchestrator opens a `learn` task for it. Never edit this skill from inside another
-   task.
+1. Run `scripts/lesson list` and reuse the slug of a matching observation, or pick a new short
+   kebab-case slug for the *class* of miss (not this instance).
+2. Run `scripts/lesson note "<trigger: the situation that will recur>" --class
+   <slug> --task <task id> --evidence "<what happened, what it cost>"` (add
+   `--irreversible` for data loss, leaked secrets or unrecoverable history).
+   `<task id>` is exactly the id your orchestrator gave this task (the brief
+   names it), never a PR number or an id you make up: that is how the note is
+   matched to the task. One note per task: `scripts/lesson show <slug> --task
+   <task id>` says whether it is already counted. It stays on this machine: the
+   task wrapper records locally only and refuses `--shared`. Never add project
+   secrets or customer data anyway.
+3. Put the slug in your report's `lesson:` line and end your final status line
+   with `lesson: <slug>`, so an orchestrator that keeps a ledger of status lines
+   knows this task is already counted. If it printed `threshold: reached`, say so:
+   the orchestrator opens a `learn` task for it. Never edit this skill from
+   inside another task.
 
-The loop only adds or sharpens rules. Loosening or deleting one is a human decision.
+The loop only proposes: a person approves every rule before it binds, and only
+adds or sharpens. Loosening or deleting one is a human decision, and so is every
+merge: no orchestrator merges an alter PR on its own or under away authority.
 
 ## 5. Learned rules
 

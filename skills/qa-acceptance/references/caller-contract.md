@@ -147,11 +147,11 @@ Keep finding ids stable across rounds by deriving them from requirement ids (`QA
 a re-run reports the same id as fixed or still failing. Put the evidence in the finding:
 step numbers, screenshot paths, the replay command.
 
-### Example: firstmate `qa` role
+### Example: a QA role that ends with a `verdict` JSON block
 
-firstmate's `qa` role ends with one fenced `verdict` JSON block (`verdict`, `commit`,
-`feedback[]` with `id`, `severity`, `what`, `where`), parsed by `bin/fm-workflow verdict`.
-Mapping:
+Some orchestrators' QA roles end with one fenced `verdict` JSON block (`verdict`,
+`commit`, `feedback[]` with `id`, `severity`, `what`, `where`) that the orchestrator
+parses. Mapping:
 
 - `verdict`: ACCEPTED → `PASS`, REJECTED → `FAIL`, INCOMPLETE → `BLOCKED`. A wrong or
   unreachable acceptance is the role's `CHANGE-DIRECTION`, not a requirement FAIL.
