@@ -5,15 +5,20 @@
 #   1. links skills/alter and skills/qa-acceptance into ~/.agents/skills
 #   2. clones each pinned external skill pack (skills/external.lock) into a
 #      machine-local cache at its exact commit, and links the named skills
-#   3. links bin/alter onto PATH (~/.local/bin)
+#   3. puts nothing on PATH: the name `alter` may belong to another tool here.
+#      Call bin/alter by path; tasks use skills/alter/scripts/lesson. A
+#      ~/.local/bin/alter link left by an earlier alter install is removed only
+#      when it provably points into this checkout.
 #
 # It never stores a credential, never touches a project, and never rewrites a
 # link it cannot prove is its own.
 #
 # Usage:
-#   ./install.sh            reconcile
-#   ./install.sh --verify   report drift without changing anything; exits 1 on
-#                           any drift or failure
+#   ./install.sh              reconcile
+#   ./install.sh --verify     report drift without changing anything; exits 1 on
+#                             any drift or failure
+#   ./install.sh --uninstall  remove every link this checkout owns (skills, packs,
+#                             references, an old launcher link); nothing else
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -23,10 +28,12 @@ BIN_DIR="${ALTER_BIN_DIR:-$HOME/.local/bin}"
 export GIT_OPTIONAL_LOCKS=0
 
 VERIFY=0
+UNINSTALL=0
 case ${1:-} in
   '') ;;
   --verify) VERIFY=1 ;;
-  *) printf 'install: unknown argument %s (expected --verify)\n' "$1" >&2; exit 2 ;;
+  --uninstall) UNINSTALL=1 ;;
+  *) printf 'install: unknown argument %s (expected --verify or --uninstall)\n' "$1" >&2; exit 2 ;;
 esac
 
 changed=0
@@ -117,6 +124,36 @@ link_to() { # <target> <link> ; creates a missing link, never rewrites an existi
   fi
 }
 
+# remove_owned <link>: delete a link only when its chain reaches this checkout or
+# the pack cache (resolving the root it was installed from); report the rest.
+remove_owned() {
+  local link=$1 root
+  [ -L "$link" ] || return 0
+  for root in "$ROOT" "$SKILL_CACHE"; do
+    root=$(CDPATH='' cd -P "$root" 2>/dev/null && pwd -P) || continue
+    OWNED_ROOT=$root
+    OWNED=$(physical "$(readlink_target "$link")") || continue
+    case $OWNED in "$root"/*) ;; *) continue ;; esac
+    if rm -f "$link"; then changedf "removed $link"; else failf "cannot remove $link"; fi
+    return 0
+  done
+}
+readlink_target() { # <link> -> the absolute path its text names (one hop)
+  local text
+  text=$(readlink "$1") || return 1
+  case $text in /*) printf '%s\n' "$text" ;; *) printf '%s/%s\n' "$(dirname "$1")" "$text" ;; esac
+}
+
+if [ "$UNINSTALL" -eq 1 ]; then
+  step 'uninstall: links owned by this checkout'
+  for link in "$SKILLS_ROOT"/* "$(dirname "$SKILLS_ROOT")/references" "$BIN_DIR/alter"; do
+    remove_owned "$link"
+  done
+  printf '\nuninstall: %s change(s), %s failure(s)\n' "$changed" "$failed"
+  [ "$failed" -eq 0 ]
+  exit
+fi
+
 step '1. alter skills'
 for skill_dir in "$ROOT"/skills/*/; do
   [ -f "$skill_dir/SKILL.md" ] || continue
@@ -170,12 +207,17 @@ else
 fi
 
 
-step '3. command launcher'
-link_to "$ROOT/bin/alter" "$BIN_DIR/alter"
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ok "$BIN_DIR is on PATH" ;;
-  *) warn "$BIN_DIR is not on PATH; add it to your shell profile" ;;
-esac
+step '3. no launcher on PATH'
+# An earlier alter version linked bin/alter into BIN_DIR. That name can belong
+# to another tool, so the link is retired, and only when it is provably ours.
+if [ -L "$BIN_DIR/alter" ] && OWNED_ROOT=$ROOT && OWNED=$(physical "$(readlink_target "$BIN_DIR/alter")") \
+   && case $OWNED in "$ROOT"/*) true ;; *) false ;; esac; then
+  if would "remove the old launcher link $BIN_DIR/alter"; then
+    if rm -f "$BIN_DIR/alter"; then changedf "removed the old launcher link $BIN_DIR/alter"; else failf "cannot remove $BIN_DIR/alter"; fi
+  fi
+else
+  ok 'bin/alter is not on PATH; call it by path (tasks use skills/alter/scripts/lesson)'
+fi
 
 # The pack loop runs in a pipeline subshell; its changes, drift and failures
 # come back through files.

@@ -65,17 +65,17 @@ case $sub in
   list)
     jq -s --arg l "$label" --arg s "$state" \
       'map(select((.labels | index($l)) and ($s == "all" or ($s == "open" and .state == "OPEN") or ($s == "closed" and .state == "CLOSED"))))
-       | map({number, title, state})' "$GHS"/issues/*.json 2>/dev/null || echo '[]' ;;
+       | map({number, title, state, author})' "$GHS"/issues/*.json 2>/dev/null || echo '[]' ;;
   create)
     n=$(( $(ls "$GHS/issues" | wc -l) + 1 ))
-    jq -n --argjson n "$n" --arg t "$title" --arg b "$body" --arg l "$label" \
-      '{number: $n, title: $t, body: $b, state: "OPEN", labels: [$l], comments: [], url: "https://github.com/o/r/issues/\($n)"}' \
+    jq -n --argjson n "$n" --arg t "$title" --arg b "$body" --arg l "$label" --arg u "${GH_FAKE_USER:-o}" \
+      '{number: $n, title: $t, body: $b, state: "OPEN", labels: [$l], comments: [], author: {login: $u}, url: "https://github.com/o/r/issues/\($n)"}' \
       > "$GHS/issues/$n.json"
     echo "https://github.com/o/r/issues/$n" ;;
   view)
     [ -f "$f" ] || exit 1
     if [ -n "$q" ]; then jq -r "$q" "$f"; else jq "{$(printf '%s' "$json" | sed 's/[a-z]*/&: .&/g')}" "$f"; fi ;;
-  comment) jq --arg b "$body" '.comments += [{body: $b}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  comment) jq --arg b "$body" --arg u "${GH_FAKE_USER:-o}" '.comments += [{body: $b, author: {login: $u}}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   reopen) jq '.state = "OPEN"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   close) jq '.state = "CLOSED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   edit) jq --arg l "$add" '.labels += [$l]' "$f" > "$f.t" && mv "$f.t" "$f" ;;

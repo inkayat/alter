@@ -85,16 +85,18 @@ in a way a rule here would have prevented?* If not, say nothing.
 
 If yes:
 
-1. Run `alter lesson list` and reuse the slug of a matching observation, or pick a new
-   short kebab-case slug for the *class* of miss (not this instance).
-2. Run `alter lesson note "<trigger: the situation that will recur>" --class <slug>
-   --task <task id> --evidence "<what happened, what it cost>"` (add `--irreversible`
-   for data loss, leaked secrets or unrecoverable history).
+1. Run `~/.agents/skills/alter/scripts/lesson list` (there is no `alter` on PATH) and reuse the slug of a matching observation, or pick a new short
+   kebab-case slug for the *class* of miss (not this instance).
+2. Run `~/.agents/skills/alter/scripts/lesson note "<trigger: the situation that will recur>" --class
+   <slug> --task <task id> --evidence "<what happened, what it cost>"` (add
+   `--irreversible` for data loss, leaked secrets or unrecoverable history). It
+   stays on this machine; never add project secrets or customer data anyway.
 3. If it prints `threshold: reached`, put the slug in your report's `lesson:` line; the
    orchestrator opens a `learn` task for it. Never edit this skill from inside another
    task.
 
-The loop only adds or sharpens rules. Loosening or deleting one is a human decision.
+The loop only proposes: a person approves every rule before it binds, and only
+adds or sharpens. Loosening or deleting one is a human decision.
 
 ## 5. Learned rules
 

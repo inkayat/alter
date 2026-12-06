@@ -1,7 +1,7 @@
 name: Close promoted observations
 
-# Human-merged lesson PRs (the auto-merge path closes its own observations,
-# because a merge made with the workflow token starts no further workflows).
+# After a lesson PR merges, close the shared observation issues it names (only
+# used when observations are kept with --shared).
 on:
   pull_request:
     types: [closed]
