@@ -114,42 +114,63 @@ mv "$T/refs-away" "$CACHE/addyosmani-agent-skills/references"
 # A cache with local work is refused with one remedy that keeps all of it
 # before anything is replaced. Each case below follows the printed commands
 # exactly, then checks that the next install is clean and that the kept
-# checkout still holds the work: an untracked file (also with
-# status.showUntrackedFiles=no), a same-path replacement of a tracked file
-# removed from the index, a staged addition, and an unstaged edit. A fresh
+# checkout - found as the one new entry under the cache's skills-kept
+# directory, whatever spaces its path holds - still holds the work: an
+# untracked file (also with status.showUntrackedFiles=no), a same-path
+# replacement of a tracked file removed from the index, a staged addition, an
+# unstaged edit, and a cache under a path with spaces, $ and a quote. A fresh
 # clone comes from the fixture pack through a file:// insteadOf.
 printf '[url "file://%s"]\n\tinsteadOf = https://github.com/addyosmani/agent-skills.git\n' "$P" > "$T/gitconfig"
 export GIT_CONFIG_GLOBAL="$T/gitconfig"
 PACK="$CACHE/addyosmani-agent-skills"
-follow() { # <what> -> runs the printed remedy, then install; prints the kept checkout
-  local out cmd
+KEPT_ROOT="$HOME/.local/share/alter-agent/skills-kept"
+follow() { # <what> <kept root> -> runs the printed remedy, then install; the kept checkout goes to $T/kept-path
+  local out cmd before after new
   out=$("$R/install.sh" --verify 2>&1) && { bad "$1: verify should refuse the cache"; return 1; }
+  printf '%s\n' "$out" > "$T/last-refusal"
   cmd=$(printf '%s\n' "$out" | sed -n 's/.*moving the whole checkout out of the cache: \(mkdir -p .*\); then run \.\/install\.sh (not --verify).*/\1/p')
   [ -n "$cmd" ] || { bad "$1: the report names no remedy: $out"; return 1; }
+  before=$(ls -1 "$2" 2>/dev/null)
   eval "$cmd" || { bad "$1: the printed remedy failed: $cmd"; return 1; }
+  after=$(ls -1 "$2" 2>/dev/null)
+  new=$(printf '%s\n' "$after" | grep -vxF "$before")
+  check "$1: the remedy made exactly one kept checkout" "$(printf '%s\n' "$new" | grep -c .)" 1
   "$R/install.sh" > /dev/null 2>&1
   check "$1: after the remedy, verify is clean" "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
-  printf '%s\n' "${cmd##* }" > "$T/kept-path"
+  printf '%s\n' "$2/$new" > "$T/kept-path"
 }
 git -C "$PACK" config status.showUntrackedFiles no
 printf 'mine\n' > "$PACK/skills/demo/.DS_Store"
-follow 'an untracked file hidden by status.showUntrackedFiles=no'
+out=$("$R/install.sh" --verify 2>&1)
+hint=$(printf '%s\n' "$out" | sed -n 's/.*(\(git -C .* status --short --untracked-files=normal\) lists them).*/\1/p')
+check 'the inspection command the report names lists the untracked file, whatever the setting' "$(eval "$hint" 2>&1)" '?? skills/demo/.DS_Store'
+follow 'an untracked file hidden by status.showUntrackedFiles=no' "$KEPT_ROOT"
 kept=$(cat "$T/kept-path")
 check 'the kept checkout still has the untracked file' "$(cat "$kept/skills/demo/.DS_Store" 2>&1)" mine
 git -C "$PACK" rm -q --cached references/x.md && printf 'my replacement\n' > "$PACK/references/x.md"
-follow 'a same-path replacement of a file removed from the index'
+follow 'a same-path replacement of a file removed from the index' "$KEPT_ROOT"
 kept=$(cat "$T/kept-path")
 check 'the kept checkout still has the replacement and the staged removal' \
   "$(cat "$kept/references/x.md"):$(git -C "$kept" status --porcelain --untracked-files=normal | LC_ALL=C sort | tr '\n' ' ')" 'my replacement:?? references/ D  references/x.md '
 printf 'new skill draft\n' > "$PACK/skills/demo/new.md" && git -C "$PACK" add skills/demo/new.md
-follow 'a staged addition'
+follow 'a staged addition' "$KEPT_ROOT"
 kept=$(cat "$T/kept-path")
 check 'the kept checkout still has the staged addition' "$(git -C "$kept" diff --cached --name-only):$(cat "$kept/skills/demo/new.md")" 'skills/demo/new.md:new skill draft'
 printf 'my draft\n' >> "$PACK/skills/demo/SKILL.md"
-follow 'an unstaged edit'
+follow 'an unstaged edit' "$KEPT_ROOT"
 kept=$(cat "$T/kept-path")
 check 'the kept checkout still has the edit' "$(tail -1 "$kept/skills/demo/SKILL.md")" 'my draft'
 check 'the fresh cache is at the pin' "$(git -C "$PACK" rev-parse HEAD)" "$sha"
+ODD="$T/odd \$dir 'x'"
+mkdir -p "$ODD"
+export ALTER_SKILL_CACHE="$ODD/skills-src" ALTER_SKILLS_ROOT="$ODD/skills"
+"$R/install.sh" > /dev/null 2>&1
+check 'a cache under a path with spaces, $ and a quote installs clean' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+printf 'mine\n' > "$ODD/skills-src/addyosmani-agent-skills/draft.md"
+follow 'a cache under a path with spaces, $ and a quote' "$ODD/skills-kept"
+kept=$(cat "$T/kept-path")
+check 'the kept checkout under that path still has the draft' "$(cat "$kept/draft.md" 2>&1)" mine
+unset ALTER_SKILL_CACHE ALTER_SKILLS_ROOT
 # A pin change never moves a cache with local changes, and never hands a link to it.
 printf 'notes\n' > "$P/NOTES.md" && git -C "$P" add -A && git -C "$P" commit -qm 'pack: notes'
 sha2=$(git -C "$P" rev-parse HEAD)

@@ -255,7 +255,7 @@ else
     st=$(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) || { printf 'its Git status cannot be read'; return 0; }
     [ -n "$st" ] || return 0
     kept="$(dirname "$SKILL_CACHE")/skills-kept/$(basename "$1")-$(date +%Y%m%d%H%M%S)-$$"
-    printf 'has local changes or untracked files (git -C %s status --short lists them). Keep all of it - history, staged changes and untracked files - by moving the whole checkout out of the cache: mkdir -p %s && mv %s %s; then run ./install.sh (not --verify), which clones a fresh copy at the pin. Copy back from the kept checkout only what you want' \
+    printf 'has local changes or untracked files (git -C %s status --short --untracked-files=normal lists them). Keep all of it - history, staged changes and untracked files - by moving the whole checkout out of the cache: mkdir -p %s && mv %s %s; then run ./install.sh (not --verify), which clones a fresh copy at the pin. Take what you need from the kept checkout; anything copied back into the cache counts as a local change again' \
       "$(printf '%q' "$1")" "$(printf '%q' "$(dirname "$kept")")" "$(printf '%q' "$1")" "$(printf '%q' "$kept")"
   }
   printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do

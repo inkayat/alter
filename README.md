@@ -31,11 +31,14 @@ something else already occupies is left alone and reported as a failure, so
 reach its pinned commit, or whose cached checkout has local changes or untracked
 files (a missing `references` directory included), is reported and takes over
 no link; a pin change never moves such a cache, and nothing in it is discarded.
-Untracked files count whatever `status.showUntrackedFiles` says. The report gives
+Untracked files count whatever `status.showUntrackedFiles` says (`git -C <cache>
+status --short --untracked-files=normal` lists what was found). The report gives
 one remedy that keeps everything before anything is replaced: move the whole
 checkout - its history, staged changes and untracked files - out of the cache
-(it names `~/.local/share/alter-agent/skills-kept/<pack>-<time>`), then run
-`./install.sh`, which clones a fresh copy at the pin; copy back what you want.
+(it names `~/.local/share/alter-agent/skills-kept/<pack>-<time>-<pid>`), then
+run `./install.sh`, which clones a fresh copy at the pin. Take what you need
+from the kept checkout; anything copied back into the cache counts as a local
+change again.
 The installer is not transactional: one that fails partway keeps the links it had
 already set and reports the rest, so fix the cause and run it again. On a
 FirstMate machine, firstmate-config's `./install.sh --rollback` undoes the link
