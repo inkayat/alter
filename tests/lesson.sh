@@ -168,6 +168,25 @@ check 'retrying the same task labels and reopens it' "$status:$(st1)" 0:OPEN:tru
 jq '.labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
 out=$("$A" lesson note "x" --class untested-error-path --task t8 --evidence "while open" --shared 2>&1); status=$?
 check 'new evidence on an open observation is not a recurrence' "$status:$(st1)" 0:OPEN:false
+# The observation is closed while a note runs (after its first read, before its
+# evidence lands): decided from the issue after the write, it is a recurrence.
+touch "$GHS/close-before-comment"
+out=$("$A" lesson note "x" --class untested-error-path --task t9 --evidence "while it was being closed" --shared 2>&1); status=$?
+check 'evidence that lands after a concurrent close reopens it as recurred' "$status:$(st1)" 0:OPEN:true
+has 'it says so' "$out" 'reopened as recurred'
+jq '.labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+# Closing and evidence in the same second: the order cannot be told, so nothing
+# is guessed. The issue stays closed and the note says it is incomplete.
+touch "$GHS/frozen-clock"
+gh issue close 1 -R o/r
+out=$("$A" lesson note "x" --class untested-error-path --task t10 --evidence "same second" --shared 2>&1); status=$?
+check 'evidence in the same second as the closing leaves it closed and fails' "$status:$(st1)" 1:CLOSED:false
+has 'the failure says the order cannot be told and what to do' "$out" 'reopen it by hand if this is a recurrence'
+lacks 'it never claims the evidence predates the closing' "$out" 'predates'
+comments_before=$(jq '.comments | length' "$GHS/issues/1.json")
+out=$("$A" lesson note "x" --class untested-error-path --task t10 --evidence "same second" --shared 2>&1); status=$?
+check 'a retry is still incomplete and adds no second entry' "$status:$(st1):$(jq '.comments | length' "$GHS/issues/1.json")" "1:CLOSED:false:$comments_before"
+rm -f "$GHS/frozen-clock"
 touch "$GHS/logged-out"
 out=$("$A" lesson note "x" --class y --task t1 --evidence e --shared 2>&1); check 'shared mode without gh fails instead of falling back' "$?" 1
 has 'the refusal says how to record locally' "$out" 'drop --shared'
@@ -179,6 +198,8 @@ sed -i.bak 's/^<!-- learned-rules: appended by the learning loop, one rule per P
 - **L-001** (eval `L-001`): Run the failing test before changing the code it covers./' "$N/skills/alter/SKILL.md" && rm -f "$N/skills/alter/SKILL.md.bak"
 cp "$N/evals/scenarios/$(ls "$N/evals/scenarios" | head -1)" "$N/evals/scenarios/L-001.json"
 check 'next id follows an existing rule and eval' "$("$N/bin/alter" lesson next-id 2>&1)" L-002
+cp "$N/evals/scenarios/L-001.json" "$N/evals/scenarios/L-002.json"
+check 'next id follows an eval that is ahead of the rules' "$("$N/bin/alter" lesson next-id 2>&1)" L-003
 out=$("$A" lesson show retry-until-green --repo 2>&1); check 'an option without its value is refused, never a loop' "$?" 1
 has 'the refusal names the option' "$out" '--repo needs a value'
 finish

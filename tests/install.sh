@@ -111,12 +111,21 @@ out=$("$R/install.sh" --verify 2>&1); status=$?
 check 'verify fails when the pinned pack lost a required directory' "$status" 1
 has 'it names the changed pack' "$out" 'has local changes'
 mv "$T/refs-away" "$CACHE/addyosmani-agent-skills/references"
-# An untracked file is served from a linked skill too: reported with a remedy that works.
+# An untracked file is served from a linked skill too: reported with a remedy
+# that works, and following each remedy makes verify clean again.
 touch "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store"
 out=$("$R/install.sh" --verify 2>&1); status=$?
 check 'an untracked file in the pack cache fails verify' "$status" 1
-has 'the message lists how to see and clear it' "$out" 'status --short lists them; move them away'
-rm "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store"
+has 'the message says to move untracked files out' "$out" 'has untracked files (git -C '"$CACHE/addyosmani-agent-skills"' status --short lists them): move them out of the cache'
+mv "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store" "$T/moved-out"
+check 'moving it out, as told, makes verify clean' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+printf 'my draft\n' >> "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md"
+out=$("$R/install.sh" --verify 2>&1); status=$?
+check 'an edited tracked file in the pack cache fails verify' "$status" 1
+has 'the message says to keep the edit and restore the tracked file' "$out" 'copy any edit you want to keep out of the cache, restore the tracked files with git -C '"$CACHE/addyosmani-agent-skills"' checkout HEAD -- .'
+lacks 'it never says to move a tracked file away' "$out" 'move them out'
+cp "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md" "$T/kept-draft" && git -C "$CACHE/addyosmani-agent-skills" checkout HEAD -- .
+check 'keeping the edit and restoring, as told, makes verify clean' "$("$R/install.sh" --verify 2>&1 | tail -1):$(tail -1 "$T/kept-draft")" 'verify: 0 drift item(s), 0 failure(s):my draft'
 # A pin change never moves a cache with local changes, and never hands a link to it.
 printf 'notes\n' > "$P/NOTES.md" && git -C "$P" add -A && git -C "$P" commit -qm 'pack: notes'
 sha2=$(git -C "$P" rev-parse HEAD)

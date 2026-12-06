@@ -31,6 +31,9 @@ something else already occupies is left alone and reported as a failure, so
 reach its pinned commit, or whose cached checkout has local changes or untracked
 files (a missing `references` directory included), is reported and takes over
 no link; a pin change never moves such a cache, and nothing in it is discarded.
+The report says what to do: copy any edit to a tracked file you want to keep out
+of the cache and restore the tracked files (`git -C <cache> checkout HEAD -- .`);
+move untracked files out of it.
 The installer is not transactional: one that fails partway keeps the links it had
 already set and reports the rest, so fix the cause and run it again. On a
 FirstMate machine, firstmate-config's `./install.sh --rollback` undoes the link

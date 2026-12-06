@@ -176,12 +176,19 @@ gh_view() { # <repo> <number> -> {state, closedAt, body, comments: [{body, creat
 }
 view_text() { jq -r '.body, .comments[].body'; }   # stdin: gh_view output
 view_body() { jq -r '.body'; }
-# recurrence_due <marker>: stdin is gh_view output of a closed issue; true when
-# a trusted evidence entry with this marker was added after the issue closed,
-# i.e. a recurrence was started and not finished. Evidence older than the close
-# (a re-run of a task counted before it) is not a recurrence.
-recurrence_due() {
-  jq -e --arg m "$1" '([.comments[] | select(.body | split("\n") | index($m)) | .createdAt] | max // "") > (.closedAt // "~")' >/dev/null
+# evidence_order <marker>: stdin is gh_view output of a closed issue. Prints
+# `after` when this task's newest trusted evidence is newer than the closing,
+# `before` when it is older (or is the issue's own first entry), and `unknown`
+# when the order cannot be told: the same timestamp, or a time missing.
+evidence_order() {
+  jq -r --arg m "$1" '
+    ([.comments[] | select(.body | split("\n") | index($m)) | .createdAt | select(type == "string")] | max) as $t
+    | (if (.closedAt | type) == "string" then .closedAt else null end) as $c
+    | if $c == null then "unknown"
+      elif $t == null then (if (.body | split("\n") | index($m)) != null then "before" else "unknown" end)
+      elif $t > $c then "after"
+      elif $t < $c then "before"
+      else "unknown" end'
 }
 # optval <option> <args...>: the option has a value after it.
 optval() { [ "$#" -ge 2 ] || die "$1 needs a value"; }
@@ -197,7 +204,7 @@ signed_in_trusted() {
 }
 
 lesson_note() {
-  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial='' due
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial=''
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -234,36 +241,41 @@ lesson_note() {
       printf 'recorded: new observation %s#%s (%s)\n' "$repo" "$n" "$slug"
     else
       view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n"
-      due=no
       if printf '%s' "$view" | view_text | grep -qxF "$(marker "$task")"; then
         printf 'recorded: task %s is already counted on %s#%s; nothing added\n' "$task" "$repo" "$n"
-        if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ] && printf '%s' "$view" | recurrence_due "$(marker "$task")"; then due=yes; fi
       else
         gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
           || die "cannot add evidence to $repo#$n"
         printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
-        [ "$(printf '%s' "$view" | jq -r .state)" != CLOSED ] || due=yes
-      fi
-      # New evidence on a closed observation is a recurrence: it is labelled
-      # recurred, then reopened. A recurrence left unfinished (its evidence is
-      # newer than the close) is completed by any later note of that task. A
-      # re-run of a task counted before the close leaves the issue closed.
-      if [ "$due" = yes ]; then
-        gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
-        if ! gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
-          partial="the evidence is on $repo#$n, which is closed; it could not be labelled recurred, so it was not reopened; run the same note again to retry"
-        elif ! gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
-          partial="the evidence is on $repo#$n, labelled recurred, but that closed observation could not be reopened; run the same note again to retry"
-        else
-          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
-        fi
-      elif [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
-        printf 'note: %s#%s is closed and this task'"'"'s evidence predates its closing; it stays closed\n' "$repo" "$n"
       fi
     fi
+    # Everything below is decided from the issue as it is after the write, so
+    # a closing that happened while this note ran is seen, with its time.
     view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n after recording"
     printf '%s' "$view" | view_text | grep -qxF "$(marker "$task")" \
       || die "task $task is not counted on $repo#$n: no trusted account's evidence for it is there"
+    # This task's evidence newer than the closing is a recurrence: it is
+    # labelled recurred, then reopened, and a note left unfinished is completed
+    # by any later note of that task. A re-run of a task counted before the
+    # close leaves the issue closed. When the order cannot be told, nothing is
+    # guessed: the issue stays closed and the note reports itself incomplete.
+    if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
+      case $(printf '%s' "$view" | evidence_order "$(marker "$task")") in
+        after)
+          gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
+          if ! gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
+            partial="the evidence is on $repo#$n, which is closed; it could not be labelled recurred, so it was not reopened; run the same note again to retry"
+          elif ! gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
+            partial="the evidence is on $repo#$n, labelled recurred, but that closed observation could not be reopened; run the same note again to retry"
+          else
+            printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+          fi ;;
+        before)
+          printf 'note: %s#%s is closed and this task'"'"'s evidence predates its closing; it stays closed\n' "$repo" "$n" ;;
+        *)
+          partial="the evidence is on $repo#$n, which is closed, but whether it came before or after the closing cannot be told (the same timestamp, or none); it was left closed: look at $repo#$n and reopen it by hand if this is a recurrence" ;;
+      esac
+    fi
     irreversible=no
     printf '%s' "$view" | view_body | irreversible_header "$slug" && irreversible=yes
     count=$(printf '%s' "$view" | view_text | distinct_tasks)

@@ -243,13 +243,21 @@ else
   # pack that failed to pin never takes over a name, not even a handed-over one.
   repos=$(awk -F'\t' '/^[^#]/ && NF >= 5 {print $2 "\t" $3}' "$lock" | sort -u)
   # unclean <dest>: why the cache may not be used (local changes, untracked
-  # files, or a status that cannot be read), or nothing when it is clean. The
-  # cache is alter's, but files in it may be someone's work: they are reported,
-  # never discarded, and a cache that is not clean is never moved or linked.
+  # files, or a status that cannot be read), with what to do about it, or
+  # nothing when it is clean. The cache is alter's, but files in it may be
+  # someone's work: they are reported, never discarded, and a cache that is not
+  # clean is never moved or linked.
   unclean() {
-    local st
+    local st tracked=no untracked=no
     st=$(git -C "$1" status --porcelain 2>/dev/null) || { printf 'its Git status cannot be read'; return 0; }
-    [ -z "$st" ] || printf 'has local changes or untracked files (git -C %s status --short lists them; move them away, then run this again)' "$1"
+    [ -n "$st" ] || return 0
+    ! printf '%s\n' "$st" | grep -q '^??' || untracked=yes
+    ! printf '%s\n' "$st" | grep -qv '^??' || tracked=yes
+    case $tracked$untracked in
+      yesno) printf 'has local changes to tracked files (git -C %s status --short lists them): copy any edit you want to keep out of the cache, restore the tracked files with git -C %s checkout HEAD -- ., then run this again' "$1" "$1" ;;
+      noyes) printf 'has untracked files (git -C %s status --short lists them): move them out of the cache, then run this again' "$1" ;;
+      *) printf 'has local changes to tracked files and untracked files (git -C %s status --short lists them): copy any edit you want to keep out of the cache, restore the tracked files with git -C %s checkout HEAD -- ., move the untracked files out, then run this again' "$1" "$1" ;;
+    esac
   }
   printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do
     [ -n "${repo:-}" ] || continue
