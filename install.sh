@@ -246,18 +246,17 @@ else
   # files, or a status that cannot be read), with what to do about it, or
   # nothing when it is clean. The cache is alter's, but files in it may be
   # someone's work: they are reported, never discarded, and a cache that is not
-  # clean is never moved or linked.
+  # clean is never moved or linked. Untracked files are always listed, whatever
+  # status.showUntrackedFiles says. The remedy keeps everything first: the
+  # whole checkout - history, staged changes, untracked files - is moved out of
+  # the cache as it is, and the next install clones a fresh copy at the pin.
   unclean() {
-    local st tracked=no untracked=no
-    st=$(git -C "$1" status --porcelain 2>/dev/null) || { printf 'its Git status cannot be read'; return 0; }
+    local st kept
+    st=$(git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) || { printf 'its Git status cannot be read'; return 0; }
     [ -n "$st" ] || return 0
-    ! printf '%s\n' "$st" | grep -q '^??' || untracked=yes
-    ! printf '%s\n' "$st" | grep -qv '^??' || tracked=yes
-    case $tracked$untracked in
-      yesno) printf 'has local changes to tracked files (git -C %s status --short lists them): copy any edit you want to keep out of the cache, restore the tracked files with git -C %s checkout HEAD -- ., then run this again' "$1" "$1" ;;
-      noyes) printf 'has untracked files (git -C %s status --short lists them): move them out of the cache, then run this again' "$1" ;;
-      *) printf 'has local changes to tracked files and untracked files (git -C %s status --short lists them): copy any edit you want to keep out of the cache, restore the tracked files with git -C %s checkout HEAD -- ., move the untracked files out, then run this again' "$1" "$1" ;;
-    esac
+    kept="$(dirname "$SKILL_CACHE")/skills-kept/$(basename "$1")-$(date +%Y%m%d%H%M%S)-$$"
+    printf 'has local changes or untracked files (git -C %s status --short lists them). Keep all of it - history, staged changes and untracked files - by moving the whole checkout out of the cache: mkdir -p %s && mv %s %s; then run ./install.sh (not --verify), which clones a fresh copy at the pin. Copy back from the kept checkout only what you want' \
+      "$(printf '%q' "$1")" "$(printf '%q' "$(dirname "$kept")")" "$(printf '%q' "$1")" "$(printf '%q' "$kept")"
   }
   printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do
     [ -n "${repo:-}" ] || continue

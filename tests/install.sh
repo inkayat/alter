@@ -111,21 +111,45 @@ out=$("$R/install.sh" --verify 2>&1); status=$?
 check 'verify fails when the pinned pack lost a required directory' "$status" 1
 has 'it names the changed pack' "$out" 'has local changes'
 mv "$T/refs-away" "$CACHE/addyosmani-agent-skills/references"
-# An untracked file is served from a linked skill too: reported with a remedy
-# that works, and following each remedy makes verify clean again.
-touch "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store"
-out=$("$R/install.sh" --verify 2>&1); status=$?
-check 'an untracked file in the pack cache fails verify' "$status" 1
-has 'the message says to move untracked files out' "$out" 'has untracked files (git -C '"$CACHE/addyosmani-agent-skills"' status --short lists them): move them out of the cache'
-mv "$CACHE/addyosmani-agent-skills/skills/demo/.DS_Store" "$T/moved-out"
-check 'moving it out, as told, makes verify clean' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
-printf 'my draft\n' >> "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md"
-out=$("$R/install.sh" --verify 2>&1); status=$?
-check 'an edited tracked file in the pack cache fails verify' "$status" 1
-has 'the message says to keep the edit and restore the tracked file' "$out" 'copy any edit you want to keep out of the cache, restore the tracked files with git -C '"$CACHE/addyosmani-agent-skills"' checkout HEAD -- .'
-lacks 'it never says to move a tracked file away' "$out" 'move them out'
-cp "$CACHE/addyosmani-agent-skills/skills/demo/SKILL.md" "$T/kept-draft" && git -C "$CACHE/addyosmani-agent-skills" checkout HEAD -- .
-check 'keeping the edit and restoring, as told, makes verify clean' "$("$R/install.sh" --verify 2>&1 | tail -1):$(tail -1 "$T/kept-draft")" 'verify: 0 drift item(s), 0 failure(s):my draft'
+# A cache with local work is refused with one remedy that keeps all of it
+# before anything is replaced. Each case below follows the printed commands
+# exactly, then checks that the next install is clean and that the kept
+# checkout still holds the work: an untracked file (also with
+# status.showUntrackedFiles=no), a same-path replacement of a tracked file
+# removed from the index, a staged addition, and an unstaged edit. A fresh
+# clone comes from the fixture pack through a file:// insteadOf.
+printf '[url "file://%s"]\n\tinsteadOf = https://github.com/addyosmani/agent-skills.git\n' "$P" > "$T/gitconfig"
+export GIT_CONFIG_GLOBAL="$T/gitconfig"
+PACK="$CACHE/addyosmani-agent-skills"
+follow() { # <what> -> runs the printed remedy, then install; prints the kept checkout
+  local out cmd
+  out=$("$R/install.sh" --verify 2>&1) && { bad "$1: verify should refuse the cache"; return 1; }
+  cmd=$(printf '%s\n' "$out" | sed -n 's/.*moving the whole checkout out of the cache: \(mkdir -p .*\); then run \.\/install\.sh (not --verify).*/\1/p')
+  [ -n "$cmd" ] || { bad "$1: the report names no remedy: $out"; return 1; }
+  eval "$cmd" || { bad "$1: the printed remedy failed: $cmd"; return 1; }
+  "$R/install.sh" > /dev/null 2>&1
+  check "$1: after the remedy, verify is clean" "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+  printf '%s\n' "${cmd##* }" > "$T/kept-path"
+}
+git -C "$PACK" config status.showUntrackedFiles no
+printf 'mine\n' > "$PACK/skills/demo/.DS_Store"
+follow 'an untracked file hidden by status.showUntrackedFiles=no'
+kept=$(cat "$T/kept-path")
+check 'the kept checkout still has the untracked file' "$(cat "$kept/skills/demo/.DS_Store" 2>&1)" mine
+git -C "$PACK" rm -q --cached references/x.md && printf 'my replacement\n' > "$PACK/references/x.md"
+follow 'a same-path replacement of a file removed from the index'
+kept=$(cat "$T/kept-path")
+check 'the kept checkout still has the replacement and the staged removal' \
+  "$(cat "$kept/references/x.md"):$(git -C "$kept" status --porcelain --untracked-files=normal | LC_ALL=C sort | tr '\n' ' ')" 'my replacement:?? references/ D  references/x.md '
+printf 'new skill draft\n' > "$PACK/skills/demo/new.md" && git -C "$PACK" add skills/demo/new.md
+follow 'a staged addition'
+kept=$(cat "$T/kept-path")
+check 'the kept checkout still has the staged addition' "$(git -C "$kept" diff --cached --name-only):$(cat "$kept/skills/demo/new.md")" 'skills/demo/new.md:new skill draft'
+printf 'my draft\n' >> "$PACK/skills/demo/SKILL.md"
+follow 'an unstaged edit'
+kept=$(cat "$T/kept-path")
+check 'the kept checkout still has the edit' "$(tail -1 "$kept/skills/demo/SKILL.md")" 'my draft'
+check 'the fresh cache is at the pin' "$(git -C "$PACK" rev-parse HEAD)" "$sha"
 # A pin change never moves a cache with local changes, and never hands a link to it.
 printf 'notes\n' > "$P/NOTES.md" && git -C "$P" add -A && git -C "$P" commit -qm 'pack: notes'
 sha2=$(git -C "$P" rev-parse HEAD)
