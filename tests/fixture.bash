@@ -81,10 +81,10 @@ case $sub in
     echo "https://github.com/o/r/issues/$n" ;;
   view)
     [ -f "$f" ] || exit 1
-    if [ -n "$q" ]; then jq -r "$q" "$f"; else jq "{$(printf '%s' "$json" | sed 's/[a-z]*/&: .&/g')}" "$f"; fi ;;
+    if [ -n "$q" ]; then jq -r "$q" "$f"; else jq "{$(printf '%s' "$json" | sed 's/[A-Za-z]*/&: .&/g')}" "$f"; fi ;;
   comment) jq --arg b "$body" --arg u "${GH_FAKE_USER:-o}" '.comments += [{body: $b, author: {login: $u}}]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
-  reopen) jq '.state = "OPEN"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
-  close) jq '.state = "CLOSED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  reopen) jq '.state = "OPEN" | .stateReason = "REOPENED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
+  close) jq '.state = "CLOSED" | .stateReason = "COMPLETED"' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   edit) jq --arg l "$add" '.labels += [$l]' "$f" > "$f.t" && mv "$f.t" "$f" ;;
   *) echo "fake gh: unsupported issue $sub" >&2; exit 9 ;;
 esac

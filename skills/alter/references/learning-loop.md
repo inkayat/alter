@@ -22,9 +22,11 @@ local to each machine and never come here.)
 
 ## Procedure
 
-1. `~/.agents/skills/alter/scripts/lesson show <slug>`.
-   Confirm `distinct tasks >= 2` or `irreversible: yes`. Below threshold: change
-   nothing, end `done` saying so.
+1. `<lesson> show <slug>`, where `<lesson>` is the lesson wrapper path your brief
+   gives (or `scripts/lesson` in the installed alter skill's directory; never
+   assume `~/.agents/skills`, which a machine may not use). It reads this
+   machine's observations. Confirm `distinct tasks >= 2` or `irreversible: yes`.
+   Below threshold, or if `show` fails: change nothing, end `done` saying so.
 2. Read the evidence entries. Write the origin story in three sentences: what
    happened, what it cost, why the existing rules did not prevent it. The origin
    story is private: it goes only into your final report to the orchestrator,
@@ -35,7 +37,8 @@ local to each machine and never come here.)
    back it with a check, not to repeat it.
 4. Write the rule into section 5 of `skills/alter/SKILL.md`
    as one line, `- **L-<nnn>** (eval \`L-<nnn>\`): <rule>`, with the id from
-   `~/.agents/skills/alter/scripts/lesson next-id`. The rule is a binary imperative (a reviewer can see it
+   `bin/alter lesson next-id` run **in the checkout you are editing** (it counts
+   the rules and evals of that revision, not of the installed copy). The rule is a binary imperative (a reviewer can see it
    pass or fail in a diff or transcript), names its trigger, and stays true in six
    months. To sharpen an existing rule, keep its current text verbatim and append the
    narrowing clause. Sharpening adds a requirement; a clause that exempts cases

@@ -12,7 +12,8 @@
 #   alter lesson list   [--repo NAMESPACE] [--all] [--shared]
 #   alter lesson note   "<trigger>" --class <slug> --task <id> --evidence "<text>"
 #                       [--irreversible] [--repo NAMESPACE] [--shared]
-#   alter lesson show   <slug> [--repo NAMESPACE] [--shared]
+#   alter lesson show   <slug> [--task <id>] [--repo NAMESPACE] [--shared]
+#                       (--task adds `this task: counted|not counted`)
 #   alter lesson next-id
 #   alter lesson import <dir>    copy an earlier alter's observation files into
 #                                this store (attended; originals unchanged)
@@ -126,28 +127,32 @@ report_threshold() { # <count> <irreversible yes|no>
 local_file() { printf '%s/observations/%s/%s.md' "$ALTER_HOME" "$(printf '%s' "$1" | tr '/' '_')" "$2"; }
 
 # Local writes to one observation are serialized, so two workers noting the
-# same slug at once never overwrite each other's entry. The lock is a directory
-# holding its owner's pid; a lock whose owner is gone is reclaimed by one
-# reclaimer at a time, and only while it still names that owner.
+# same slug at once never overwrite each other's entry. The lock is a symlink
+# whose text is its owner's pid, created in one step, so a lock never exists
+# without an owner. A lock whose owner is gone is reclaimed by one reclaimer
+# at a time (the .reclaim directory), and only while it still names that
+# owner; a reclaim abandoned for 10 minutes is cleared.
 OBS_LOCK=''
 lock_obs() { # <observation file>
   local lock="$1.lock" holder tries=0
-  while ! mkdir "$lock" 2>/dev/null; do
-    holder=$(cat "$lock/pid" 2>/dev/null)
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null && mkdir "$lock.reclaim" 2>/dev/null; then
-      [ "$(cat "$lock/pid" 2>/dev/null)" != "$holder" ] || rm -rf "$lock"
-      rmdir "$lock.reclaim"
-      continue
+  while ! ln -s "$$" "$lock" 2>/dev/null; do
+    holder=$(readlink "$lock" 2>/dev/null)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      [ -z "$(find "$lock.reclaim" -maxdepth 0 -mmin +10 2>/dev/null)" ] || rmdir "$lock.reclaim" 2>/dev/null
+      if mkdir "$lock.reclaim" 2>/dev/null; then
+        [ "$(readlink "$lock" 2>/dev/null)" != "$holder" ] || rm -f "$lock"
+        rmdir "$lock.reclaim"
+        continue
+      fi
     fi
     tries=$((tries + 1))
-    [ "$tries" -le 100 ] || die "another writer holds $lock; try again"
+    [ "$tries" -le 100 ] || die "another writer holds $lock; try again (if no alter process is running, remove $lock)"
     sleep 0.1
   done
   OBS_LOCK=$lock
-  trap 'rm -rf "$OBS_LOCK"' EXIT
-  printf '%s\n' "$$" > "$lock/pid" || die "cannot write $lock"
+  trap 'rm -f "$OBS_LOCK"' EXIT
 }
-unlock_obs() { [ -z "$OBS_LOCK" ] || rm -rf "$OBS_LOCK"; OBS_LOCK=''; trap - EXIT; }
+unlock_obs() { [ -z "$OBS_LOCK" ] || rm -f "$OBS_LOCK"; OBS_LOCK=''; trap - EXIT; }
 
 # --- GitHub-backed store ------------------------------------------------------
 # Only issues and comments by trusted accounts exist for the counter: on a
@@ -161,12 +166,14 @@ gh_find() { # <repo> <slug> -> prints the issue number, or nothing; fails when g
     'map(select((.title | startswith($p)) and ((.author.login // "") as $a | $t | index($a)))) | sort_by(.number) | .[0].number // empty'
 }
 
-gh_view() { # <repo> <number> -> {state, body, comments}, untrusted text removed; fails when gh fails
+gh_view() { # <repo> <number> -> {state, reopened, recurred, body, comments}, untrusted text removed; fails when gh fails
   local json
-  json=$(gh issue view "$2" -R "$1" --json state,body,author,comments) || return 1
+  json=$(gh issue view "$2" -R "$1" --json state,stateReason,labels,body,author,comments) || return 1
   printf '%s' "$json" | jq -c --argjson t "$(trusted "$1")" \
     'def ok: (.author.login // "") as $a | $t | index($a);
-     {state, body: (if ok then .body else "" end), comments: [.comments[] | select(ok) | .body]}'
+     {state, reopened: (.stateReason == "REOPENED"),
+      recurred: ([.labels[]? | if type == "object" then .name else . end] | index("recurred") != null),
+      body: (if ok then .body else "" end), comments: [.comments[] | select(ok) | .body]}'
 }
 view_text() { jq -r '.body, .comments[]'; }   # stdin: gh_view output
 view_body() { jq -r '.body'; }
@@ -182,7 +189,7 @@ signed_in_trusted() {
 }
 
 lesson_note() {
-  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial=''
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file partial='' reopened=no
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -224,19 +231,27 @@ lesson_note() {
       else
         gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
           || die "cannot add evidence to $repo#$n"
-        if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
-          if gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
-            gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
-            if gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
-              printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
-            else
-              printf 'note: %s#%s was closed and is reopened, but the recurred label could not be added\n' "$repo" "$n"
-            fi
-          else
-            partial="the evidence was added to $repo#$n, but that observation is closed and could not be reopened"
-          fi
-        fi
         printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
+      fi
+      # A recurrence is complete when the issue is open again and labelled
+      # recurred. A part that failed earlier is retried here, on any later
+      # note for this slug, the same task's included.
+      if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
+        if gh issue reopen "$n" -R "$repo" >/dev/null 2>&1; then
+          reopened=yes
+        else
+          partial="the evidence is on $repo#$n, but that observation is closed and could not be reopened; run the same note again to retry"
+        fi
+      elif [ "$(printf '%s' "$view" | jq -r '.reopened and (.recurred | not)')" = true ]; then
+        reopened=yes
+      fi
+      if [ "$reopened" = yes ]; then
+        gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
+        if gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1; then
+          printf 'note: %s#%s was closed and is reopened as recurred\n' "$repo" "$n"
+        else
+          partial="$repo#$n is reopened, but the recurred label could not be added; run the same note again to retry"
+        fi
       fi
     fi
     view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n after recording"
@@ -295,17 +310,19 @@ lesson_list() {
     [ -d "$dir" ] || return 0
     for f in "$dir"/*.md; do
       [ -f "$f" ] || continue
+      [ -r "$f" ] || die "cannot read $f"
       printf 'local\t%s\t%s tasks\n' "$(sed -n '2s/^# //p' "$f")" "$(distinct_tasks < "$f")"
     done
   fi
 }
 
 lesson_show() {
-  local repo slug='' n text meta view irreversible=no
+  local repo slug='' task='' n text meta view irreversible=no file
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
       --repo) repo=${2:-}; shift 2 ;;
+      --task) task=${2:-}; shift 2; valid_task "$task" || die 'lesson show: bad --task id' ;;
       --shared) SHARED=1; shift ;;
       -*) die "lesson show: unknown option $1" ;;
       *) slug=$1; shift ;;
@@ -323,14 +340,19 @@ lesson_show() {
     printf '%s' "$view" | view_body | irreversible_header "$slug" && irreversible=yes
     text=$(printf '%s' "$view" | view_text)
   else
-    [ -f "$(local_file "$repo" "$slug")" ] || die "no local observation $slug for $repo"
-    text=$(cat "$(local_file "$repo" "$slug")")
-    printf 'local: %s\n' "$(local_file "$repo" "$slug")"
+    file=$(local_file "$repo" "$slug")
+    [ -f "$file" ] || die "no local observation $slug for $repo"
+    # A file that cannot be read is an error, never an empty observation.
+    text=$(cat "$file") || die "cannot read $file"
+    printf 'local: %s\n' "$file"
     printf '%s\n' "$text" | irreversible_header "$slug" && irreversible=yes
   fi
   printf 'irreversible: %s\n\n' "$irreversible"
   printf '%s\n' "$text" | grep -v '^<!-- ' | sed '/^$/N;/^\n$/D'
   printf '\n'
+  if [ -n "$task" ]; then
+    if printf '%s\n' "$text" | grep -qxF "$(marker "$task")"; then printf 'this task: counted\n'; else printf 'this task: not counted\n'; fi
+  fi
   report_threshold "$(printf '%s\n' "$text" | distinct_tasks)" "$irreversible"
 }
 
@@ -344,27 +366,39 @@ lesson_next_id() {
 
 # lesson_import <dir>: an attended copy of observation files an earlier alter
 # kept elsewhere (its default was ~/.local/state/alter/observations). Only
-# regular files shaped like alter observations are copied, never over an
-# existing one; the originals are never changed, so deleting a copy undoes it.
+# regular files shaped like alter observations, in real namespace directories,
+# are copied, never over or through an existing entry; the originals are never
+# changed, so deleting a copy undoes it. Each copy is written to a temporary
+# name first and then linked into place in one step, so an interrupted import
+# never leaves a partial file that a later import would keep.
 lesson_import() {
-  local src=${1:-} f ns slug dest copied=0 kept=0 skipped=0
+  local src=${1:-} f ns slug dest tmp copied=0 kept=0 skipped=0
   [ -n "$src" ] && [ -d "$src" ] || die 'lesson import: <directory> is required (an earlier observations directory)'
   for f in "$src"/*/*.md; do
-    [ -e "$f" ] || continue
+    [ -e "$f" ] || [ -L "$f" ] || continue
     ns=$(basename "$(dirname "$f")"); slug=$(basename "$f" .md)
-    if [ -L "$f" ] || [ ! -f "$f" ] || ! valid_ns "$ns" || ! valid_slug "$slug" \
+    if [ -L "$f" ] || [ -L "$(dirname "$f")" ] || [ ! -f "$f" ] || ! valid_ns "$ns" || ! valid_slug "$slug" \
        || ! head -n 1 "$f" | grep -qxE "<!-- alter-observation v1 slug=$slug irreversible=(yes|no) -->"; then
       printf 'skipped: %s (not an alter observation file)\n' "$f"; skipped=$((skipped + 1)); continue
     fi
     dest="$ALTER_HOME/observations/$ns/$slug.md"
+    if [ -L "$ALTER_HOME/observations/$ns" ] || [ -L "$ALTER_HOME/observations" ]; then
+      printf 'skipped: %s (%s is a link, not alter'"'"'s own directory)\n' "$f" "$(dirname "$dest")"; skipped=$((skipped + 1)); continue
+    fi
     mkdir -p "$(dirname "$dest")" || die "cannot write under $ALTER_HOME"
     lock_obs "$dest"
-    if [ -e "$dest" ]; then
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
       printf 'kept: %s already exists; %s was not merged into it\n' "$dest" "$f"; kept=$((kept + 1))
-    elif cp "$f" "$dest"; then
-      printf 'copied: %s -> %s\n' "$f" "$dest"; copied=$((copied + 1))
     else
-      die "cannot copy $f"
+      tmp="$dest.import.$$"
+      rm -f "$tmp"
+      if cp "$f" "$tmp" && ln "$tmp" "$dest"; then
+        rm -f "$tmp"
+        printf 'copied: %s -> %s\n' "$f" "$dest"; copied=$((copied + 1))
+      else
+        rm -f "$tmp"
+        die "cannot copy $f"
+      fi
     fi
     unlock_obs
   done

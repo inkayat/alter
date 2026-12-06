@@ -40,6 +40,15 @@ file="$HOME/.local/state/alter-agent/observations/o_r/retry-until-green.md"
 lacks 'evidence entries carry no host name' "$(cat "$file")" "$(hostname -s)"
 has 'local list shows it' "$("$W" list 2>&1)" 'retry-until-green'
 has 'local show shows evidence' "$("$W" show retry-until-green 2>&1)" 'rerun again'
+has 'show --task says when this task is counted' "$("$W" show retry-until-green --task t2 2>&1)" 'this task: counted'
+out=$("$W" show retry-until-green --task t7 2>&1)
+has 'show --task says when this task is not counted' "$out" 'this task: not counted'
+check 'the threshold stays the last line' "$(printf '%s\n' "$out" | tail -n 1)" 'threshold: reached - ask the orchestrator for a learn task on this slug'
+chmod 000 "$file"
+out=$("$W" show retry-until-green 2>&1); check 'an unreadable observation fails show instead of counting zero' "$?" 1
+has 'the failure names the file' "$out" 'cannot read'
+out=$("$W" list 2>&1); check 'an unreadable observation fails list' "$?" 1
+chmod 644 "$file"
 out=$("$A" lesson note "force-pushed over a teammate branch" --class destructive-push --task t9 --evidence "lost 2 commits" --irreversible 2>&1)
 has 'one irreversible instance reaches the threshold' "$out" 'threshold: reached'
 out=$("$A" lesson note "brief guessed the repo" --repo local/captain --class wrong-repo --task t1 --evidence e 2>&1)
@@ -64,6 +73,13 @@ pfile="$HOME/.local/state/alter-agent/observations/o_r/parallel-class.md"
 check 'eight simultaneous notes keep all eight tasks' "$(grep -c '^<!-- alter-evidence task=p[0-9] -->$' "$pfile")" 8
 check 'simultaneous notes write one header' "$(grep -c '^<!-- alter-observation ' "$pfile")" 1
 check 'no lock is left behind' "$(ls -d "$pfile".lock* 2>/dev/null)" ''
+sleep 0 & dead=$!; wait "$dead"
+ln -s "$dead" "$pfile.lock"
+out=$("$A" lesson note "parallel runs" --class parallel-class --task p9 --evidence "after a crash" 2>&1)
+check 'a lock left by a writer that is gone is reclaimed' "$?:$([ -L "$pfile.lock" ] && echo held || echo released)" 0:released
+ln -s "$dead" "$pfile.lock" && mkdir "$pfile.lock.reclaim" && touch -t 202001010000 "$pfile.lock.reclaim"
+out=$("$A" lesson note "parallel runs" --class parallel-class --task p10 --evidence "after an abandoned reclaim" 2>&1)
+check 'an abandoned reclaim does not block writers' "$?:$([ -e "$pfile.lock.reclaim" ] && echo blocked || echo clear)" 0:clear
 
 # --- importing an earlier alter's observations is attended and copies only ------------
 old="$T/old-state/observations"
@@ -78,6 +94,18 @@ has 'import reports what it copied and skipped' "$out" 'import: 1 copied, 0 kept
 has 'imported counts are live' "$("$W" show old-class 2>&1)" 'threshold: reached'
 check 'the original is unchanged' "$(cmp -s "$old/o_r/old-class.md" "$T/old-class.before" && echo same)" same
 has 'a second import keeps the copy instead of merging' "$("$A" lesson import "$old" 2>&1)" 'import: 0 copied, 1 kept, 2 skipped'
+old2="$T/old-state2/observations"
+mkdir -p "$old2/o_r" "$T/elsewhere-ns"
+printf '<!-- alter-observation v1 slug=moved-class irreversible=no -->\n# [obs:moved-class] x\n\n<!-- alter-evidence task=m1 -->\n- one\n' > "$old2/o_r/moved-class.md"
+printf '<!-- alter-observation v1 slug=via-link irreversible=no -->\n# [obs:via-link] x\n' > "$T/elsewhere-ns/via-link.md"
+ln -s "$T/elsewhere-ns" "$old2/linked_ns"
+printf '<!-- alter-observation v1 slug=gone-class irreversible=no -->\n# [obs:gone-class] x\n' > "$old2/o_r/gone-class.md"
+ln -s "$T/nowhere" "$HOME/.local/state/alter-agent/observations/o_r/gone-class.md"
+printf 'partial' > "$HOME/.local/state/alter-agent/observations/o_r/moved-class.md.import.999"
+out=$("$A" lesson import "$old2" 2>&1)
+has 'a linked namespace directory is skipped and a dangling destination is kept' "$out" 'import: 1 copied, 1 kept, 1 skipped'
+check 'a dangling destination link is never written through' "$([ -e "$T/nowhere" ] && echo written || echo untouched)" untouched
+has 'a copy left half-done by an interrupted import is not taken as imported' "$("$W" show moved-class 2>&1)" 'distinct tasks: 1'
 
 # --- shared store: opt-in, trusted authors only ------------------------------------
 out=$("$A" lesson note "reviewer finds untested error path" --class untested-error-path --task t1 --evidence "QA found a 500" --shared 2>&1)
@@ -116,8 +144,17 @@ out=$(GH_FAKE_FAIL=reopen "$A" lesson note "x" --class untested-error-path --tas
 check 'evidence on a closed observation that cannot be reopened is a failure' "$status" 1
 has 'the failure says the evidence was added but not reopened' "$out" 'could not be reopened'
 lacks 'it never claims a reopen it did not make' "$out" 'reopened as recurred'
-out=$("$A" lesson note "x" --class untested-error-path --task t3 --evidence "after the rule merged" --shared 2>&1)
-has 'evidence on a closed observation reopens it' "$out" 'reopened as recurred'
+comments_before=$(jq '.comments | length' "$GHS/issues/1.json")
+out=$("$A" lesson note "x" --class untested-error-path --task t6 --evidence "seen while closed" --shared 2>&1); status=$?
+check 'retrying the same task completes the recurrence' "$status:$(jq -r .state "$GHS/issues/1.json"):$(jq -r '.labels | index("recurred") != null' "$GHS/issues/1.json")" 0:OPEN:true
+has 'the retry says it reopened' "$out" 'reopened as recurred'
+check 'the retry adds no second evidence entry' "$(jq '.comments | length' "$GHS/issues/1.json")" "$comments_before"
+jq '.state = "CLOSED" | .stateReason = "COMPLETED" | .labels -= ["recurred"]' "$GHS/issues/1.json" > "$T/x" && mv "$T/x" "$GHS/issues/1.json"
+out=$(GH_FAKE_FAIL=edit "$A" lesson note "x" --class untested-error-path --task t7 --evidence "again after closing" --shared 2>&1); status=$?
+check 'a reopen without its recurred label is a failure' "$status:$(jq -r .state "$GHS/issues/1.json")" 1:OPEN
+has 'that failure names the missing label' "$out" 'recurred label could not be added'
+out=$("$A" lesson note "x" --class untested-error-path --task t7 --evidence "again after closing" --shared 2>&1); status=$?
+check 'retrying adds the missing label' "$status:$(jq -r '.labels | index("recurred") != null' "$GHS/issues/1.json")" 0:true
 touch "$GHS/logged-out"
 out=$("$A" lesson note "x" --class y --task t1 --evidence e --shared 2>&1); check 'shared mode without gh fails instead of falling back' "$?" 1
 has 'the refusal says how to record locally' "$out" 'drop --shared'

@@ -27,17 +27,24 @@ for observations), never a directory another tool called alter may use.
 known name, only while it still points where this checkout put it. Your own
 aliases, even into this checkout or the pack cache, stay. A name it needs that
 something else already occupies is left alone and reported as a failure, so
-`--verify` never passes without the skills alter needs.
+`--verify` never passes without the skills alter needs. A pack that cannot
+reach its pinned commit, or whose cached checkout has local changes (a missing
+`references` directory included), is reported and takes over no link. The
+installer is not transactional: one that fails partway keeps the links it had
+already set and reports the rest, so fix the cause and run it again. On a
+FirstMate machine, firstmate-config's `./install.sh --rollback` undoes the link
+changes made during its own runs.
 
 **Upgrading from an earlier alter.** Earlier versions kept the pack cache in
 `~/.local/share/alter/skills-src` and observations in `~/.local/state/alter`. The
 installer hands each skill link it made there over to the new cache (same name,
-same skill, once the new copy exists; the old link is put back if relinking
-fails) and never reads, moves or deletes anything else in those directories,
-which may belong to another tool. Earlier observations are not moved; to keep
-counting them, copy them deliberately with
+same skill, once the new copy is at its pinned commit; the old link is put back
+if relinking fails) and never reads, moves or deletes anything else in those
+directories, which may belong to another tool. Earlier observations are not
+moved; to keep counting them, copy them deliberately with
 `bin/alter lesson import ~/.local/state/alter/observations` (only files shaped
-like alter observations, never over an existing one; delete a copy to undo it).
+like alter observations in real directories, never over or through an existing
+entry; an interrupted import leaves no partial copy; delete a copy to undo it).
 
 On a FirstMate machine you do not need to do any of this by hand:
 firstmate-config's `install.sh` (and so `fm update`) clones this repository into

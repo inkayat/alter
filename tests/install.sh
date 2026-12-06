@@ -74,6 +74,27 @@ mv "$CACHE/addyosmani-agent-skills" "$T/parked-pack"
 out=$("$R/install.sh" 2>&1); status=$?
 check 'without the new pack copy the handover does not happen' "$status:$(readlink "$HOME/.agents/skills/demo")" "1:$LEGACY/addyosmani-agent-skills/skills/demo"
 mv "$T/parked-pack" "$CACHE/addyosmani-agent-skills"
+mv "$CACHE/addyosmani-agent-skills" "$T/parked-pack"
+mkdir -p "$T/other-pack/skills/demo" "$T/other-pack/references"
+printf -- '---\nname: demo\ndescription: other\n---\nother\n' > "$T/other-pack/skills/demo/SKILL.md" && printf 'other\n' > "$T/other-pack/references/x.md"
+git init -q -b main "$T/other-pack" && git -C "$T/other-pack" add -A && git -C "$T/other-pack" commit -qm other
+git clone -q "$T/other-pack" "$CACHE/addyosmani-agent-skills"
+out=$("$R/install.sh" 2>&1); status=$?
+check 'a pack that cannot reach its pinned commit takes over no link' \
+  "$status:$(readlink "$HOME/.agents/skills/demo"):$(readlink "$HOME/.agents/references")" \
+  "1:$LEGACY/addyosmani-agent-skills/skills/demo:$LEGACY/addyosmani-agent-skills/references"
+has 'the failure names the unpinned pack' "$out" 'is not at its pinned commit'
+rm -rf "$CACHE/addyosmani-agent-skills" && mv "$T/parked-pack" "$CACHE/addyosmani-agent-skills"
+cat > "$T/stubs/ln" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$3" = "$LN_FAIL_ONCE" ] && [ ! -e "$LN_FAIL_ONCE_FLAG" ]; then : > "$LN_FAIL_ONCE_FLAG"; exit 1; fi
+exec /bin/ln "$@"
+SH
+chmod +x "$T/stubs/ln"
+out=$(LN_FAIL_ONCE="$HOME/.agents/skills/demo" LN_FAIL_ONCE_FLAG="$T/ln-failed" "$R/install.sh" 2>&1); status=$?
+check 'a relink that fails puts the earlier link back exactly' "$status:$(readlink "$HOME/.agents/skills/demo")" "1:$LEGACY/addyosmani-agent-skills/skills/demo"
+has 'the put-back is reported' "$out" 'put back'
+rm -f "$T/stubs/ln"
 out=$("$R/install.sh" 2>&1); status=$?
 check 'the handover succeeds once the new copy exists' "$status" 0
 check 'the earlier pack link now points into the new cache' "$(cd -P "$HOME/.agents/skills/demo" && pwd -P)" "$CACHE/addyosmani-agent-skills/skills/demo"
@@ -85,6 +106,11 @@ has 'the unused earlier cache is reported, not removed' "$out" 'an earlier alter
 mkdir -p "$HOME/.local/state/alter/observations"
 has 'earlier observations are pointed at the attended import' "$("$R/install.sh" 2>&1)" 'lesson import'
 check 'verify is clean after the handover' "$("$R/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+mv "$CACHE/addyosmani-agent-skills/references" "$T/refs-away"
+out=$("$R/install.sh" --verify 2>&1); status=$?
+check 'verify fails when the pinned pack lost a required directory' "$status" 1
+has 'it names the changed pack' "$out" 'has local changes'
+mv "$T/refs-away" "$CACHE/addyosmani-agent-skills/references"
 rm "$HOME/.agents/skills/legacy-alias"
 
 # --- alter update: fast-forward, then install and verify ---------------------------

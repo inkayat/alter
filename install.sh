@@ -232,18 +232,27 @@ for skill_dir in "$ROOT"/skills/*/; do
 done
 
 step '2. pinned external skill packs'
-PACK_DRIFT=$(mktemp "${TMPDIR:-/tmp}/alter-drift.XXXXXX") && PACK_FAIL=$(mktemp "${TMPDIR:-/tmp}/alter-fail.XXXXXX") || exit 1
+PACK_DRIFT=$(mktemp "${TMPDIR:-/tmp}/alter-drift.XXXXXX") && PACK_FAIL=$(mktemp "${TMPDIR:-/tmp}/alter-fail.XXXXXX") \
+  && PACK_OK=$(mktemp "${TMPDIR:-/tmp}/alter-ok.XXXXXX") || exit 1
 lock="$ROOT/skills/external.lock"
 if [ ! -f "$lock" ]; then
   warn 'no skills/external.lock; skipping external packs'
 else
-  # One checkout per repository, at the pinned commit.
+  # One checkout per repository, at the pinned commit with no local changes.
+  # Only a repository listed in PACK_OK afterwards is used for any link: a
+  # pack that failed to pin never takes over a name, not even a handed-over one.
   repos=$(awk -F'\t' '/^[^#]/ && NF >= 5 {print $2 "\t" $3}' "$lock" | sort -u)
   printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do
     [ -n "${repo:-}" ] || continue
     dest="$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')"
     if [ -d "$dest/.git" ] && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
+      if [ -n "$(git -C "$dest" status --porcelain 2>/dev/null)" ]; then
+        # The cache is alter's, but changed files may be someone's work: reported, never discarded.
+        printf '  FAIL    %s has local changes; not used (git -C %s checkout -- . restores it)\n' "$dest" "$dest" >&2
+        printf 'x\n' >> "$PACK_FAIL"; continue
+      fi
       printf '  ok      %s at %s\n' "$repo" "${sha%"${sha#???????}"}"
+      printf '%s\n' "$repo" >> "$PACK_OK"
       continue
     fi
     if [ "$VERIFY" -eq 1 ]; then printf '  DRIFT   %s is not at %s\n' "$repo" "$sha"; printf 'x\n' >> "$PACK_DRIFT"; continue; fi
@@ -252,17 +261,24 @@ else
       git clone -q "https://github.com/$repo.git" "$dest" || { printf '  FAIL    cannot clone %s\n' "$repo" >&2; printf 'x\n' >> "$PACK_FAIL"; continue; }
     fi
     git -C "$dest" fetch -q --all 2>/dev/null
-    if git -C "$dest" checkout -q "$sha" 2>/dev/null; then
+    if git -C "$dest" checkout -q "$sha" 2>/dev/null && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
       printf '  changed %s pinned to %s\n' "$repo" "${sha%"${sha#???????}"}"; printf 'x\n' >> "$PACK_DRIFT"
+      printf '%s\n' "$repo" >> "$PACK_OK"
     else
       printf '  FAIL    %s has no commit %s\n' "$repo" "$sha" >&2; printf 'x\n' >> "$PACK_FAIL"
     fi
   done
+  pinned() { grep -qxF "$1" "$PACK_OK"; }
 
   while IFS="$(printf '\t')" read -r id repo sha path name; do
     case ${id:-} in ''|\#*) continue ;; esac
     [ -n "${name:-}" ] || continue
     src="$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')/$path"
+    if ! pinned "$repo"; then
+      if [ "$VERIFY" -eq 1 ]; then driftf "$id: not checked; $repo is not at its pinned commit"
+      else failf "$id: $SKILLS_ROOT/$name left as it is; $repo is not at its pinned commit"; fi
+      continue
+    fi
     if [ ! -f "$src/SKILL.md" ]; then
       if [ "$VERIFY" -eq 1 ]; then driftf "$id: pack not installed at $src"; else failf "$id: no SKILL.md at $src"; fi
       continue
@@ -274,10 +290,18 @@ else
   # addyosmani skills link to ../../references/*.md at their repository root.
   # From ~/.agents/skills/<name>/SKILL.md that path resolves to
   # ~/.agents/references, so that is where the repository's references belong.
+  # They are required whenever the lock names that repository.
   addy_refs="$SKILL_CACHE/addyosmani-agent-skills/references"
   refs_link="$(dirname "$SKILLS_ROOT")/references"
-  if [ -d "$addy_refs" ] && hand_over "$refs_link" "$LEGACY_SKILL_CACHE/addyosmani-agent-skills/references" "$addy_refs"; then
-    link_to "$addy_refs" "$refs_link"
+  if pinned addyosmani/agent-skills; then
+    if [ ! -d "$addy_refs" ]; then
+      if [ "$VERIFY" -eq 1 ]; then driftf "references missing at $addy_refs"; else failf "references missing at $addy_refs; $refs_link left as it is"; fi
+    elif hand_over "$refs_link" "$LEGACY_SKILL_CACHE/addyosmani-agent-skills/references" "$addy_refs"; then
+      link_to "$addy_refs" "$refs_link"
+    fi
+  elif awk -F'\t' '/^[^#]/ && $2 == "addyosmani/agent-skills" { found = 1 } END { exit !found }' "$lock"; then
+    if [ "$VERIFY" -eq 1 ]; then driftf "references not checked; addyosmani/agent-skills is not at its pinned commit"
+    else failf "$refs_link left as it is; addyosmani/agent-skills is not at its pinned commit"; fi
   fi
 fi
 
@@ -305,7 +329,7 @@ fi
 # come back through files.
 [ ! -s "$PACK_DRIFT" ] || changed=$((changed + $(wc -l < "$PACK_DRIFT")))
 [ ! -s "$PACK_FAIL" ] || failed=1
-rm -f "$PACK_DRIFT" "$PACK_FAIL"
+rm -f "$PACK_DRIFT" "$PACK_FAIL" "$PACK_OK"
 
 if [ "$VERIFY" -eq 1 ]; then
   printf '\nverify: %s drift item(s), %s failure(s)\n' "$changed" "$failed"
