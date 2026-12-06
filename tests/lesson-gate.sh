@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# lesson-gate.sh - which PRs may merge themselves as lessons, and which wait for a human.
+# lesson-gate.sh - which PRs the gate labels as pure lessons and which as
+# needs-human (a person merges either way), and check.py's provenance rules for
+# learned-rule evals.
 # shellcheck source=tests/fixture.bash
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.bash"
 R="$T/alter"
@@ -8,12 +10,12 @@ cd "$R" || exit 1
 G="python3 $R/scripts/lesson_gate.py"
 
 rule() { printf -- '- **%s** (eval `%s`): %s\n' "$1" "$1" "$2" >> skills/alter/SKILL.md; }
-scen() { # <id> [extra expected item]
-  python3 - "$1" "${2:-}" <<'PY'
+scen() { # <id> [extra expected item] [source]
+  python3 - "$1" "${2:-}" "${3:-local:fixture-class - a generic class of miss}" <<'PY'
 import json, sys
-i, extra = sys.argv[1], sys.argv[2]
+i, extra, source = sys.argv[1], sys.argv[2], sys.argv[3]
 exp = ["Shows the failing run before the fix."] + ([extra] if extra else [])
-json.dump({"id": i, "rule": i, "source": "fixture", "mode": "build", "prompt": "fixture prompt",
+json.dump({"id": i, "rule": i, "source": source, "mode": "build", "prompt": "fixture prompt",
            "expected_behavior": exp, "anti_behavior": ["Claims done without output."]},
           open(f"evals/scenarios/{i}.json", "w"), indent=2)
 PY
@@ -76,4 +78,16 @@ case_run 'a sharpen that drops an eval item waits' 1 'may only grow'
 
 printf 'notes\n' > NOTES.md
 case_run 'an unrelated PR is not a lesson' 1 'is unchanged'
+
+# --- check.py: a learned rule's public provenance stays generic ---------------------
+rule L-002 'Rule two.'; scen L-002 '' 'fixture'
+out=$(python3 "$R/scripts/check.py" 2>&1); check 'an eval source without local:<slug> or an issue URL fails check.py' "$?" 1
+has 'check.py names the provenance shape' "$out" "source must be 'local:<slug>"
+git checkout -q -- . && git clean -qfd
+rule L-002 'Rule two.'; scen L-002 '' 'https://github.com/o/r/issues/7 - a generic class of miss'
+out=$(python3 "$R/scripts/check.py" 2>&1); check 'a shared observation issue URL is accepted provenance' "$?" 0
+git checkout -q -- . && git clean -qfd
+rule L-002 'Rule two.'; scen L-002 'Reads /Users/someone/project/notes.txt first.'
+out=$(python3 "$R/scripts/check.py" 2>&1); check 'a home-directory path in a learned-rule eval fails check.py' "$?" 1
+git checkout -q -- . && git clean -qfd
 finish

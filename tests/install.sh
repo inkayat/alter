@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install.sh - links, pinned packs, idempotence, read-only verify with exit codes,
-# foreign-link refusal, and the linked `alter` command.
+# foreign-link refusal, no command on PATH, and an uninstall that removes only
+# the exact links this checkout installed.
 # shellcheck source=tests/fixture.bash
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.bash"
 R="$T/alter"
@@ -13,7 +14,8 @@ printf -- '---\nname: demo\ndescription: fixture\n---\nRead ../../references/x.m
 printf 'refs\n' > "$P/references/x.md"
 git init -q -b main "$P" && git -C "$P" add -A && git -C "$P" commit -qm seed
 sha=$(git -C "$P" rev-parse HEAD)
-git clone -q "$P" "$HOME/.local/share/alter/skills-src/addyosmani-agent-skills"
+CACHE="$HOME/.local/share/alter-agent/skills-src"
+git clone -q "$P" "$CACHE/addyosmani-agent-skills"
 printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo\tdemo\n' "$sha" > "$R/skills/external.lock"
 git -C "$R" commit -qam 'fixture lock'
 
@@ -75,15 +77,27 @@ ln -s "$T/codex-alter" "$HOME/.local/bin/alter"
 "$R/install.sh" >/dev/null 2>&1; status=$?
 check 'another tool named alter does not fail the install' "$status" 0
 check 'another tool named alter is never touched' "$("$HOME/.local/bin/alter")" codex-alter
+check 'the pack cache is alter-agent'"'"'s own directory' "$([ -d "$HOME/.local/share/alter" ] && echo shared || echo own)" own
+ln -s "$R/skills/alter/scripts/lesson" "$HOME/.local/bin/lesson-alias"
+mkdir -p "$T/bin2" && ln -s "$R/skills/alter/scripts/lesson" "$T/bin2/alter"
+out=$(ALTER_BIN_DIR="$T/bin2" "$R/install.sh" 2>&1)
+check 'a launcher-named link into the checkout that is not bin/alter is left alone' "$(readlink "$T/bin2/alter")" "$R/skills/alter/scripts/lesson"
 
 # --- uninstall removes exactly what this checkout owns --------------------------------
 ln -s "$T/elsewhere" "$HOME/.agents/skills/foreign"
+ln -s "$CACHE/addyosmani-agent-skills/skills/demo" "$HOME/.agents/skills/my-demo"
+ln -s "$R/skills/alter" "$HOME/.agents/skills/my-alter"
 "$R/install.sh" --uninstall > "$T/uninstall.out" 2>&1; status=$?
 check 'uninstall succeeds' "$status" 0
 check 'uninstall removes the skill links' "$([ -L "$HOME/.agents/skills/alter" ] || [ -L "$HOME/.agents/skills/demo" ] && echo kept || echo removed)" removed
 check 'uninstall removes the pack references link' "$([ -L "$HOME/.agents/references" ] && echo kept || echo removed)" removed
 check 'uninstall leaves foreign links' "$(readlink "$HOME/.agents/skills/foreign")" "$T/elsewhere"
+check 'uninstall leaves a personal alias into the pack cache' "$(readlink "$HOME/.agents/skills/my-demo")" "$CACHE/addyosmani-agent-skills/skills/demo"
+check 'uninstall leaves a personal alias into the checkout' "$(readlink "$HOME/.agents/skills/my-alter")" "$R/skills/alter"
 check 'uninstall leaves another tool named alter' "$("$HOME/.local/bin/alter")" codex-alter
+check 'uninstall leaves other links into the checkout' "$(readlink "$HOME/.local/bin/lesson-alias")" "$R/skills/alter/scripts/lesson"
+ALTER_BIN_DIR="$T/bin2" "$R/install.sh" --uninstall >/dev/null 2>&1
+check 'uninstall removes a launcher link only when it is exactly bin/alter' "$(readlink "$T/bin2/alter")" "$R/skills/alter/scripts/lesson"
 
 check 'unknown argument is refused' "$("$R/install.sh" --bogus >/dev/null 2>&1; echo $?)" 2
 finish

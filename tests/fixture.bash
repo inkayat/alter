@@ -8,7 +8,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/alter-test.XXXXXX") || exit 1
 T=$(cd "$T" && pwd -P)
 trap 'rm -rf -- "$T"' EXIT
 export HOME="$T/home" TMPDIR="$T/tmp"
-unset ALTER_HOME ALTER_LESSON_REPO ALTER_LESSON_LOCAL ALTER_SKILLS_ROOT ALTER_SKILL_CACHE ALTER_BIN_DIR GH_REPO
+unset ALTER_HOME ALTER_LESSON_REPO ALTER_LESSON_LOCAL ALTER_LESSON_SHARED ALTER_LESSON_TRUSTED ALTER_SKILLS_ROOT ALTER_SKILL_CACHE ALTER_BIN_DIR GH_REPO GH_FAKE_FAIL
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
@@ -34,7 +34,8 @@ copy_repo() {
 }
 
 # A fake gh that keeps issues as JSON files under $GHS. It implements only the
-# calls bin/alter makes, and fails loudly on anything else.
+# calls bin/alter makes, and fails loudly on anything else. GH_FAKE_FAIL=<issue
+# subcommand> makes that subcommand fail, as an unavailable GitHub would.
 make_fake_gh() {
   export GHS="$T/ghs"
   mkdir -p "$GHS/issues"
@@ -46,6 +47,7 @@ printf '%s\n' "$*" >> "$GHS/calls.log"
 [ "${1:-}" != label ] || exit 0
 [ "${1:-}" = issue ] || { echo "fake gh: unsupported: $*" >&2; exit 9; }
 sub=$2; shift 2
+[ "${GH_FAKE_FAIL:-}" != "$sub" ] || { echo "fake gh: $sub unavailable" >&2; exit 1; }
 num='' json='' q='' title='' body='' label='' state=open add=''
 while [ "$#" -gt 0 ]; do
   case $1 in

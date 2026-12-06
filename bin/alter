@@ -16,17 +16,23 @@
 #   alter lesson next-id
 #
 # Observations are local by default: one file per class slug under
-# $ALTER_HOME/observations/<namespace>/ (default ~/.local/state/alter), never
-# leaving this machine. The namespace defaults to this checkout's GitHub
+# $ALTER_HOME/observations/<namespace>/ (default ~/.local/state/alter-agent),
+# never leaving this machine. The namespace defaults to this checkout's GitHub
 # owner/name. Each evidence entry carries a task id; only distinct task ids count
-# toward the threshold of two (one when --irreversible).
+# toward the threshold of two (one when the observation was opened with
+# --irreversible). Trigger and evidence text is stored on one line without angle
+# brackets, so it can never add a counted marker.
 #
-# --shared (or ALTER_LESSON_SHARED=1) opts into counting across machines as
-# GitHub issues labelled alter-observation in the namespace repository. Issue
-# text is visible to whoever can read that repository, so only use it with a
-# private repository or evidence you are willing to publish. In shared mode only
-# issues and comments written by trusted accounts count: ALTER_LESSON_TRUSTED (a
-# comma-separated list of logins), default the repository owner.
+# --shared, typed by a person on each call, counts across machines as GitHub
+# issues labelled alter-observation in the namespace repository. There is no
+# environment switch for it: an inherited variable must never publish anything.
+# ALTER_LESSON_LOCAL=1 refuses --shared outright; the task wrapper
+# (skills/alter/scripts/lesson) and firstmate-config's scan always set it.
+# Issue text is visible to whoever can read that repository, so only use it with
+# a private repository or evidence you are willing to publish. In shared mode
+# only issues and comments written by trusted accounts count:
+# ALTER_LESSON_TRUSTED (a comma-separated list of logins), default the
+# repository owner. A failed GitHub call is an error, never an empty result.
 #
 # `note` never edits a skill. When it prints `threshold: reached`, the
 # orchestrator opens a learn-mode task (skills/alter/references/learning-loop.md).
@@ -38,7 +44,7 @@ while [ -L "$self" ]; do
   case $target in /*) self=$target ;; *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;; esac
 done
 ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
-ALTER_HOME="${ALTER_HOME:-$HOME/.local/state/alter}"
+ALTER_HOME="${ALTER_HOME:-$HOME/.local/state/alter-agent}"
 LABEL=alter-observation
 THRESHOLD=2
 
@@ -60,12 +66,15 @@ valid_slug() { printf '%s' "$1" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' && [ "${#1
 valid_repo() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; }
 valid_task() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._:-]{1,80}$'; }
 
-SHARED="${ALTER_LESSON_SHARED:-}"
-[ "$SHARED" = 1 ] || SHARED=''
-use_shared() { # shared mode must actually work; it never falls back silently
+SHARED=''
+use_shared() { # shared mode must be asked for, allowed here, and actually work; it never falls back silently
   [ -n "$SHARED" ] || return 1
-  command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && gh auth status >/dev/null 2>&1 \
-    || die 'the shared store needs gh (signed in) and jq; drop --shared to record locally'
+  [ "${ALTER_LESSON_LOCAL:-}" != 1 ] \
+    || die 'this caller records locally only (ALTER_LESSON_LOCAL=1); --shared is refused'
+  if command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    return 0
+  fi
+  die 'the shared store needs gh (signed in) and jq; drop --shared to record locally'
 }
 trusted() { # <repo> -> JSON array of trusted logins
   local list="${ALTER_LESSON_TRUSTED:-${1%%/*}}"
@@ -73,14 +82,25 @@ trusted() { # <repo> -> JSON array of trusted logins
 }
 
 today() { date -u +%Y-%m-%d; }
-host() { hostname -s 2>/dev/null || hostname 2>/dev/null || printf unknown-host; }
+# one_line <text>: the text as one line without angle brackets or control
+# characters, so stored text can never form a marker line.
+one_line() { printf '%s' "$1" | tr -d '<>' | tr '\000-\037\177' ' ' | sed 's/  */ /g; s/^ //; s/ $//'; }
 
+marker() { printf '<!-- alter-evidence task=%s -->' "$1"; }
+header() { printf '<!-- alter-observation v1 slug=%s irreversible=%s -->' "$1" "$2"; }
 evidence_entry() { # <task> <text>
-  printf '<!-- alter-evidence task=%s -->\n- task `%s` - %s - %s: %s\n' "$1" "$1" "$(today)" "$(host)" "$2"
+  # shellcheck disable=SC2016 # the backticks are Markdown, not a command
+  printf '%s\n- task `%s` - %s: %s\n' "$(marker "$1")" "$1" "$(today)" "$(one_line "$2")"
 }
 
 # distinct_tasks reads text on stdin and prints the number of distinct task ids.
-distinct_tasks() { grep -o '<!-- alter-evidence task=[^ ]* -->' | sort -u | wc -l | tr -d ' '; }
+# Only whole marker lines count; a marker quoted inside other text does not.
+distinct_tasks() {
+  grep -E '^<!-- alter-evidence task=[A-Za-z0-9._:-]{1,80} -->$' | sort -u | wc -l | tr -d ' '
+}
+# irreversible_header <slug>: the first line on stdin is this slug's header
+# with irreversible=yes. Nothing later in the text can set it.
+irreversible_header() { head -n 1 | grep -qxF "$(header "$1" yes)"; }
 
 report_threshold() { # <count> <irreversible yes|no>
   printf 'distinct tasks: %s\n' "$1"
@@ -96,22 +116,27 @@ local_file() { printf '%s/observations/%s/%s.md' "$ALTER_HOME" "$(printf '%s' "$
 # --- GitHub-backed store ------------------------------------------------------
 # Only issues and comments by trusted accounts exist for the counter: on a
 # readable repository anyone can comment, and a comment must never add a count
-# or put words into a learn task.
-gh_find() { # <repo> <slug> -> prints the issue number, or nothing
-  gh issue list -R "$1" --label "$LABEL" --state all --limit 500 --json number,title,author \
-    | jq -r --arg p "[obs:$2] " --argjson t "$(trusted "$1")" \
-        'map(select((.title | startswith($p)) and ((.author.login // "") as $a | $t | index($a)))) | sort_by(.number) | .[0].number // empty'
+# or put words into a learn task. Every gh call is checked before its output is
+# used, so an unavailable store is an error, not an empty one.
+gh_find() { # <repo> <slug> -> prints the issue number, or nothing; fails when gh fails
+  local json
+  json=$(gh issue list -R "$1" --label "$LABEL" --state all --limit 500 --json number,title,author) || return 1
+  printf '%s' "$json" | jq -r --arg p "[obs:$2] " --argjson t "$(trusted "$1")" \
+    'map(select((.title | startswith($p)) and ((.author.login // "") as $a | $t | index($a)))) | sort_by(.number) | .[0].number // empty'
 }
 
-gh_text() { # <repo> <number> -> trusted body and comments
-  gh issue view "$2" -R "$1" --json body,author,comments \
-    | jq -r --argjson t "$(trusted "$1")" \
-        '(select((.author.login // "") as $a | $t | index($a)) | .body),
-         (.comments[] | select((.author.login // "") as $a | $t | index($a)) | .body)'
+gh_view() { # <repo> <number> -> {state, body, comments}, untrusted text removed; fails when gh fails
+  local json
+  json=$(gh issue view "$2" -R "$1" --json state,body,author,comments) || return 1
+  printf '%s' "$json" | jq -c --argjson t "$(trusted "$1")" \
+    'def ok: (.author.login // "") as $a | $t | index($a);
+     {state, body: (if ok then .body else "" end), comments: [.comments[] | select(ok) | .body]}'
 }
+view_text() { jq -r '.body, .comments[]'; }   # stdin: gh_view output
+view_body() { jq -r '.body'; }
 
 lesson_note() {
-  local repo trigger='' slug='' task='' evidence='' irreversible=no n text count file
+  local repo trigger='' slug='' task='' evidence='' irreversible=no n view count file
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -125,29 +150,34 @@ lesson_note() {
       *) [ -z "$trigger" ] || die 'lesson note: one trigger, quoted'; trigger=$1; shift ;;
     esac
   done
+  trigger=$(one_line "$trigger")
   [ -n "$trigger" ] || die 'lesson note: a quoted trigger is required'
   valid_slug "$slug" || die 'lesson note: --class <kebab-case slug, at most 60 chars> is required'
   valid_task "$task" || die 'lesson note: --task <id> is required (letters, digits, . _ : -)'
-  [ -n "$evidence" ] || die 'lesson note: --evidence "<what happened, what it cost>" is required'
+  [ -n "$(one_line "$evidence")" ] || die 'lesson note: --evidence "<what happened, what it cost>" is required'
   valid_repo "$repo" || die "lesson note: bad --repo $repo"
 
   if use_shared; then
     gh label create "$LABEL" -R "$repo" --color 5319e7 --description 'alter: counted observation' >/dev/null 2>&1 || true
     n=$(gh_find "$repo" "$slug") || die "cannot search issues in $repo"
     if [ -z "$n" ]; then
-      text=$(printf '<!-- alter-observation v1 slug=%s irreversible=%s -->\n**Trigger:** %s\n\n**Irreversible:** %s\n\n### Evidence\n\n%s\n' \
-        "$slug" "$irreversible" "$trigger" "$irreversible" "$(evidence_entry "$task" "$evidence")")
-      gh issue create -R "$repo" --label "$LABEL" --title "[obs:$slug] $trigger" --body "$text" >/dev/null \
+      gh issue create -R "$repo" --label "$LABEL" --title "[obs:$slug] $trigger" \
+        --body "$(printf '%s\n**Trigger:** %s\n\n**Irreversible:** %s\n\n### Evidence\n\n%s\n' \
+          "$(header "$slug" "$irreversible")" "$trigger" "$irreversible" "$(evidence_entry "$task" "$evidence")")" >/dev/null \
         || die "cannot create the observation issue in $repo"
-      n=$(gh_find "$repo" "$slug")
+      n=$(gh_find "$repo" "$slug") || die "created an observation in $repo but cannot search issues to confirm it"
+      case $n in
+        ''|*[!0-9]*) die "created an observation in $repo but it is not among trusted issues (ALTER_LESSON_TRUSTED); nothing is counted" ;;
+      esac
       printf 'recorded: new observation %s#%s (%s)\n' "$repo" "$n" "$slug"
     else
-      if gh_text "$repo" "$n" | grep -q "<!-- alter-evidence task=$task -->"; then
+      view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n"
+      if printf '%s' "$view" | view_text | grep -qxF "$(marker "$task")"; then
         printf 'recorded: task %s is already counted on %s#%s; nothing added\n' "$task" "$repo" "$n"
       else
         gh issue comment "$n" -R "$repo" --body "$(evidence_entry "$task" "$evidence")" >/dev/null \
           || die "cannot add evidence to $repo#$n"
-        if [ "$(gh issue view "$n" -R "$repo" --json state -q .state)" = CLOSED ]; then
+        if [ "$(printf '%s' "$view" | jq -r .state)" = CLOSED ]; then
           gh issue reopen "$n" -R "$repo" >/dev/null 2>&1 || true
           gh label create recurred -R "$repo" --color d93f0b --description 'alter: seen again after closing' >/dev/null 2>&1 || true
           gh issue edit "$n" -R "$repo" --add-label recurred >/dev/null 2>&1 || true
@@ -156,29 +186,36 @@ lesson_note() {
         printf 'recorded: evidence added to %s#%s (%s)\n' "$repo" "$n" "$slug"
       fi
     fi
-    gh_text "$repo" "$n" | grep -q 'irreversible=yes' && irreversible=yes
-    count=$(gh_text "$repo" "$n" | distinct_tasks)
+    view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n after recording"
+    irreversible=no
+    printf '%s' "$view" | view_body | irreversible_header "$slug" && irreversible=yes
+    count=$(printf '%s' "$view" | view_text | distinct_tasks)
   else
     file=$(local_file "$repo" "$slug")
     mkdir -p "$(dirname "$file")" || die "cannot write under $ALTER_HOME"
     if [ ! -f "$file" ]; then
-      printf '<!-- alter-observation v1 slug=%s irreversible=%s -->\n# [obs:%s] %s\n\n' "$slug" "$irreversible" "$slug" "$trigger" > "$file"
+      printf '%s\n# [obs:%s] %s\n\n' "$(header "$slug" "$irreversible")" "$slug" "$trigger" > "$file" \
+        || die "cannot write $file"
     fi
-    if grep -q "<!-- alter-evidence task=$task -->" "$file"; then
+    if grep -qxF "$(marker "$task")" "$file"; then
       printf 'recorded: task %s is already counted in %s; nothing added\n' "$task" "$file"
     else
-      evidence_entry "$task" "$evidence" >> "$file"
-      [ "$irreversible" = no ] || sed -i.bak 's/irreversible=no/irreversible=yes/' "$file" && rm -f "$file.bak"
+      evidence_entry "$task" "$evidence" >> "$file" || die "cannot write $file"
+      if [ "$irreversible" = yes ]; then
+        sed -i.bak "1s/^$(header "$slug" no)\$/$(header "$slug" yes)/" "$file" || die "cannot write $file"
+        rm -f "$file.bak"
+      fi
       printf 'recorded: %s (local to this machine)\n' "$file"
     fi
-    grep -q 'irreversible=yes' "$file" && irreversible=yes
+    irreversible=no
+    irreversible_header "$slug" < "$file" && irreversible=yes
     count=$(distinct_tasks < "$file")
   fi
   report_threshold "$count" "$irreversible"
 }
 
 lesson_list() {
-  local repo all=0 dir f state
+  local repo all=0 dir f state json
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -191,7 +228,9 @@ lesson_list() {
   valid_repo "$repo" || die "lesson list: bad --repo $repo"
   if use_shared; then
     if [ "$all" -eq 1 ]; then state=all; else state=open; fi
-    gh issue list -R "$repo" --label "$LABEL" --state "$state" --limit 500 --json number,title,state,author \
+    json=$(gh issue list -R "$repo" --label "$LABEL" --state "$state" --limit 500 --json number,title,state,author) \
+      || die "cannot list issues in $repo"
+    printf '%s' "$json" \
       | jq -r --argjson t "$(trusted "$repo")" '.[] | select((.author.login // "") as $a | $t | index($a)) | "#\(.number)\t\(.state)\t\(.title)"'
   else
     dir="$ALTER_HOME/observations/$(printf '%s' "$repo" | tr '/' '_')"
@@ -204,7 +243,7 @@ lesson_list() {
 }
 
 lesson_show() {
-  local repo slug='' n text irreversible=no
+  local repo slug='' n text meta view irreversible=no
   repo=$(default_repo)
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -215,17 +254,22 @@ lesson_show() {
     esac
   done
   valid_slug "$slug" || die 'lesson show: <slug> is required'
+  valid_repo "$repo" || die "lesson show: bad --repo $repo"
   if use_shared; then
-    n=$(gh_find "$repo" "$slug")
+    n=$(gh_find "$repo" "$slug") || die "cannot search issues in $repo"
     [ -n "$n" ] || die "no observation $slug in $repo"
-    gh issue view "$n" -R "$repo" --json url,title,state -q '"\(.title)\nurl: \(.url)\nstate: \(.state)"'
-    text=$(gh_text "$repo" "$n")
+    meta=$(gh issue view "$n" -R "$repo" --json url,title,state -q '"\(.title)\nurl: \(.url)\nstate: \(.state)"') \
+      || die "cannot read $repo#$n"
+    printf '%s\n' "$meta"
+    view=$(gh_view "$repo" "$n") || die "cannot read $repo#$n"
+    printf '%s' "$view" | view_body | irreversible_header "$slug" && irreversible=yes
+    text=$(printf '%s' "$view" | view_text)
   else
     [ -f "$(local_file "$repo" "$slug")" ] || die "no local observation $slug for $repo"
     text=$(cat "$(local_file "$repo" "$slug")")
     printf 'local: %s\n' "$(local_file "$repo" "$slug")"
+    printf '%s\n' "$text" | irreversible_header "$slug" && irreversible=yes
   fi
-  printf '%s\n' "$text" | grep -q 'irreversible=yes' && irreversible=yes
   printf 'irreversible: %s\n\n' "$irreversible"
   printf '%s\n' "$text" | grep -v '^<!-- ' | sed '/^$/N;/^\n$/D'
   printf '\n'

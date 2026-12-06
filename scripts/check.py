@@ -6,9 +6,12 @@ Fails (exit 1) when:
   from its directory;
 - the core skill grows past its size limit, loses the learned-rules marker, or
   points its mode table at a reference file that does not exist;
-- a learned rule is malformed, duplicated, or has no guarding eval;
-- an eval scenario breaks the schema in evals/README.md or guards a rule that
-  does not exist;
+- a learned rule is malformed, duplicated, has no guarding eval, or names a
+  home-directory path;
+- an eval scenario breaks the schema in evals/README.md, guards a rule that
+  does not exist, or (for a learned rule) carries identifying provenance: its
+  source is not `local:<slug> - ...` or a shared observation issue URL, or any
+  of its text names a home-directory path;
 - skills/external.lock has a malformed row.
 """
 import json
@@ -25,6 +28,10 @@ CORE_MAX_LINES = 350
 EVAL_KEYS = {"id": str, "rule": str, "source": str, "mode": str, "prompt": str,
              "expected_behavior": list, "anti_behavior": list}
 MODES = {"build", "fix", "review", "qa", "research", "learn", "any"}
+# Learned-rule provenance stays generic: this repository is public.
+LEARNED_SOURCE_RE = re.compile(
+    r"^(local:[a-z0-9]+(-[a-z0-9]+)*|https://github\.com/[\w.-]+/[\w.-]+/issues/\d+) - \S")
+HOME_PATH_RE = re.compile(r"(/Users/|/home/)[^/\s]")
 
 errors = []
 
@@ -66,6 +73,8 @@ def learned_rules(text):
             err(f"learned rules: {rid} names eval {eid}; they must match")
         if rid in rules:
             err(f"learned rules: {rid} appears twice")
+        if HOME_PATH_RE.search(body):
+            err(f"learned rules: {rid} names a home-directory path; rules are public and generic")
         rules[rid] = body
     return rules
 
@@ -119,6 +128,12 @@ def main():
             if rule not in rules:
                 err(f"{rel}: guards {rule}, which is not in the learned rules")
             guarded.add(rule)
+            if isinstance(data.get("source"), str) and not LEARNED_SOURCE_RE.match(data["source"]):
+                err(f"{rel}: source must be 'local:<slug> - <class of miss>' or '<shared observation issue URL> - <class of miss>'")
+            texts = [v for v in data.values() if isinstance(v, str)]
+            texts += [x for k in ("expected_behavior", "anti_behavior") for x in (data.get(k) or []) if isinstance(x, str)]
+            if any(HOME_PATH_RE.search(t) for t in texts):
+                err(f"{rel}: names a home-directory path; learned-rule evals are public and synthetic")
         elif rule != "core":
             err(f"{rel}: a non-L eval must have rule 'core'")
     for rid in sorted(set(rules) - guarded):

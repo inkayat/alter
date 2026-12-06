@@ -90,10 +90,13 @@ If yes:
 2. Run `~/.agents/skills/alter/scripts/lesson note "<trigger: the situation that will recur>" --class
    <slug> --task <task id> --evidence "<what happened, what it cost>"` (add
    `--irreversible` for data loss, leaked secrets or unrecoverable history). It
-   stays on this machine; never add project secrets or customer data anyway.
-3. If it prints `threshold: reached`, put the slug in your report's `lesson:` line; the
-   orchestrator opens a `learn` task for it. Never edit this skill from inside another
-   task.
+   stays on this machine: the task wrapper records locally only and refuses
+   `--shared`. Never add project secrets or customer data anyway.
+3. Put the slug in your report's `lesson:` line and end your final status line
+   with `lesson: <slug>`, so an orchestrator that keeps a ledger of status lines
+   knows this task is already counted. If it printed `threshold: reached`, say so:
+   the orchestrator opens a `learn` task for it. Never edit this skill from
+   inside another task.
 
 The loop only proposes: a person approves every rule before it binds, and only
 adds or sharpens. Loosening or deleting one is a human decision.

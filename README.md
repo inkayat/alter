@@ -20,16 +20,22 @@ This links `skills/alter`, `skills/qa-acceptance` and the pinned shared skills
 (`skills/external.lock`) into `~/.agents/skills`. It puts **nothing on PATH**: the
 name `alter` may already belong to another tool on the machine, so the command is
 always called by path (`~/Developer/tools/alter/bin/alter`), and tasks use
-`~/.agents/skills/alter/scripts/lesson`. `./install.sh --uninstall` removes exactly
-the links this checkout owns.
+`~/.agents/skills/alter/scripts/lesson`. Its machine-local directories are its
+own (`~/.local/share/alter-agent` for the pack cache, `~/.local/state/alter-agent`
+for observations), never a directory another tool called alter may use.
+`./install.sh --uninstall` removes exactly the links this checkout installs: each
+known name, only while it still points where this checkout put it. Your own
+aliases, even into this checkout or the pack cache, stay.
 
 On a FirstMate machine you do not need to do any of this by hand:
 firstmate-config's `install.sh` (and so `fm update`) clones this repository into
 `ALTER_ROOT` (default `~/Developer/tools/alter`) when it is missing and runs this
-installer. `fm update` fast-forwards it together with FirstMate and
-firstmate-config (same guards: clean, an upstream, no local-only commits);
-`bin/alter update` does the same for alter alone. Running crewmates keep the
-skill they loaded; new tasks get the new one.
+installer, but only after it has checked that the checkout is clean, comes from
+exactly this repository's `main`, and contains the alter revision
+firstmate-config was reviewed against. `fm update` fast-forwards it together
+with FirstMate and firstmate-config (same guards: clean, an upstream, no
+local-only commits); `bin/alter update` does the same for alter alone. Running
+crewmates keep the skill they loaded; new tasks get the new one.
 
 ## Modes
 
@@ -53,6 +59,7 @@ miss during a task ──► scripts/lesson note ──► local observation fil
                     2 distinct tasks, or 1 irreversible ──► "threshold: reached"
                                                 │
 Captain opens a learn task on this repo ──► one rule in SKILL.md §5 + evals/scenarios/L-nnn.json
+                                            (generic rule, synthetic eval; the evidence stays local)
                                                 │
                      PR ──► lesson gate labels it ──► lesson:pure-add  (one rule added or sharpened, with its eval)
                                                   └─► needs-human     (anything else, with the reasons)
@@ -65,13 +72,23 @@ instances are counted on disk rather than remembered, two instances make a patte
 an irreversible cost needs only one, every rule ships with an eval that would have
 caught the original miss, one rule per PR, the loop may add or sharpen but never
 relax, and a person approves every rule. `scripts/lesson_gate.py` only tells the
-reviewer which kind of change it is.
+reviewer which kind of change it is; the gate always runs the base branch's copy
+of it, so a PR cannot relabel itself by editing the classifier. The label is
+advice: the workflow file itself comes from the PR, and a person decides.
+
+A learn PR is public before anyone reviews it, so it carries only a generic rule,
+a synthetic eval and non-identifying provenance (`local:<slug>`); the origin story
+goes to the orchestrator, not into the repository. Publishing any real incident
+detail needs the owner's explicit permission first
+([learning-loop.md](skills/alter/references/learning-loop.md)).
 
 **Observations stay on the machine.** Worker output can carry project names, paths
 or customer data, and this repository is public, so the default store is a file
-under `~/.local/state/alter`. firstmate-config's `fm-retro-scan` records most of them
+under `~/.local/state/alter-agent`. Evidence entries carry the task id and date,
+not the host name. firstmate-config's `fm-retro-scan` records most of them
 mechanically from FirstMate's fleet ledger, and keeps the Captain's own lessons
-in a separate local namespace (`--repo local/captain`).
+in a separate local namespace (`--repo local/captain`). The task wrapper always
+records locally.
 
 ```sh
 ~/.agents/skills/alter/scripts/lesson list          # open observations (reuse a slug)
@@ -80,21 +97,28 @@ in a separate local namespace (`--repo local/captain`).
 ~/.agents/skills/alter/scripts/lesson next-id       # next free L-nnn
 ```
 
-`--shared` (or `ALTER_LESSON_SHARED=1`) counts across machines as GitHub issues in
-this repository instead. Only issues and comments by trusted accounts count
+`--shared`, typed by a person on each call to `bin/alter`, counts across machines
+as GitHub issues in this repository instead. There is no environment switch for
+it, so an inherited variable can never publish; `ALTER_LESSON_LOCAL=1` and the task
+wrapper refuse it. Only issues and comments by trusted accounts count
 (`ALTER_LESSON_TRUSTED`, default the repository owner), so a stranger's comment can
-neither add to a count nor reach a learn task. Use it only with a private
-repository or with evidence you are willing to publish.
+neither add to a count nor reach a learn task; account provenance is not proof that
+a person wrote the text. A failed GitHub call stops the command instead of reading
+as an empty store. Use it only with a private repository or with evidence you are
+willing to publish.
 
 ## One-time setup
 
-1. **Repository settings → Actions → General:** workflow permissions *Read and
-   write*, so the lesson gate can label PRs and the observations workflow can
-   close shared issues. Nothing merges itself, so branch protection can require
-   your review.
+1. **No repository setting needs to change.** Each workflow declares the
+   permissions it uses (the lesson gate labels PRs; the observations workflow
+   closes shared issues), so the repository default can stay read-only. Nothing
+   merges itself; protecting `main` with a required review is optional.
 2. **Register this repo as a FirstMate project** on each Captain machine, so a
    learn task has a project to run in and ships through FirstMate's normal
-   direct-PR flow.
+   direct-PR flow. Give it a name no other project on that machine uses (for
+   example `alter-agent`); never rename, re-point or replace an existing project
+   that happens to be called alter. Keep that project checkout separate from
+   `ALTER_ROOT`, the checkout this machine runs.
 3. **Optional live evals** on the home server's self-hosted runner: give the runner
    the label `alter-evals`, then set repository variables `ALTER_LIVE_EVALS=true` and
    `ALTER_EVAL_CMD` (for example `claude -p`). A pure-add lesson PR then also runs

@@ -8,7 +8,7 @@
 #   3. puts nothing on PATH: the name `alter` may belong to another tool here.
 #      Call bin/alter by path; tasks use skills/alter/scripts/lesson. A
 #      ~/.local/bin/alter link left by an earlier alter install is removed only
-#      when it provably points into this checkout.
+#      when it points at exactly this checkout's bin/alter.
 #
 # It never stores a credential, never touches a project, and never rewrites a
 # link it cannot prove is its own.
@@ -17,13 +17,19 @@
 #   ./install.sh              reconcile
 #   ./install.sh --verify     report drift without changing anything; exits 1 on
 #                             any drift or failure
-#   ./install.sh --uninstall  remove every link this checkout owns (skills, packs,
-#                             references, an old launcher link); nothing else
+#   ./install.sh --uninstall  remove the links this checkout installs: each known
+#                             name, and only while it points at exactly the path
+#                             this checkout gave it (skills, packs, references,
+#                             an old launcher link). Other names - your own
+#                             aliases into the checkout or the pack cache
+#                             included - and anything re-pointed stay.
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SKILLS_ROOT="${ALTER_SKILLS_ROOT:-$HOME/.agents/skills}"
-SKILL_CACHE="${ALTER_SKILL_CACHE:-$HOME/.local/share/alter/skills-src}"
+# Machine-local paths are alter-agent's own, never a directory another tool
+# named alter may use.
+SKILL_CACHE="${ALTER_SKILL_CACHE:-$HOME/.local/share/alter-agent/skills-src}"
 BIN_DIR="${ALTER_BIN_DIR:-$HOME/.local/bin}"
 export GIT_OPTIONAL_LOCKS=0
 
@@ -124,31 +130,64 @@ link_to() { # <target> <link> ; creates a missing link, never rewrites an existi
   fi
 }
 
-# remove_owned <link>: delete a link only when its chain reaches this checkout or
-# the pack cache (resolving the root it was installed from); report the rest.
-remove_owned() {
-  local link=$1 root
-  [ -L "$link" ] || return 0
-  for root in "$ROOT" "$SKILL_CACHE"; do
-    root=$(CDPATH='' cd -P "$root" 2>/dev/null && pwd -P) || continue
-    OWNED_ROOT=$root
-    OWNED=$(physical "$(readlink_target "$link")") || continue
-    case $OWNED in "$root"/*) ;; *) continue ;; esac
-    if rm -f "$link"; then changedf "removed $link"; else failf "cannot remove $link"; fi
-    return 0
+# normalize <absolute path>: resolve . and .. textually, following nothing.
+normalize() {
+  local IFS=/ part out=''
+  local -a parts
+  read -r -a parts <<< "${1#/}"
+  for part in ${parts[@]+"${parts[@]}"}; do
+    case $part in
+      ''|.) ;;
+      ..) out=${out%/*} ;;
+      *) out="$out/$part" ;;
+    esac
   done
+  printf '%s\n' "${out:-/}"
 }
-readlink_target() { # <link> -> the absolute path its text names (one hop)
-  local text
+target_of() { # <link> -> the absolute, normalized path its text names (one hop)
+  local text dir
   text=$(readlink "$1") || return 1
-  case $text in /*) printf '%s\n' "$text" ;; *) printf '%s/%s\n' "$(dirname "$1")" "$text" ;; esac
+  case $text in
+    /*) normalize "$text" ;;
+    *) dir=$(CDPATH='' cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+       normalize "$dir/$text" ;;
+  esac
+}
+same_path() { # <a> <b>: the same path, textually or with parent directories resolved
+  local a b
+  [ "$(normalize "$1")" != "$(normalize "$2")" ] || return 0
+  a=$(physical "$(normalize "$1")") && b=$(physical "$(normalize "$2")") && [ "$a" = "$b" ]
+}
+# owned_links: "<link>\t<target>" for every link this checkout installs, each
+# with the exact path it points at. Ownership is that pair, never a target
+# merely somewhere inside the checkout or the pack cache.
+owned_links() {
+  local skill_dir id repo sha path name
+  for skill_dir in "$ROOT"/skills/*/; do
+    [ -f "$skill_dir/SKILL.md" ] || continue
+    printf '%s\t%s\n' "$SKILLS_ROOT/$(basename "$skill_dir")" "${skill_dir%/}"
+  done
+  if [ -f "$ROOT/skills/external.lock" ]; then
+    while IFS="$(printf '\t')" read -r id repo sha path name; do
+      case ${id:-} in ''|\#*) continue ;; esac
+      [ -n "${name:-}" ] || continue
+      printf '%s\t%s\n' "$SKILLS_ROOT/$name" "$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')/$path"
+    done < "$ROOT/skills/external.lock"
+    printf '%s\t%s\n' "$(dirname "$SKILLS_ROOT")/references" "$SKILL_CACHE/addyosmani-agent-skills/references"
+  fi
+  printf '%s\t%s\n' "$BIN_DIR/alter" "$ROOT/bin/alter"
 }
 
 if [ "$UNINSTALL" -eq 1 ]; then
-  step 'uninstall: links owned by this checkout'
-  for link in "$SKILLS_ROOT"/* "$(dirname "$SKILLS_ROOT")/references" "$BIN_DIR/alter"; do
-    remove_owned "$link"
-  done
+  step 'uninstall: links this checkout installed'
+  while IFS="$(printf '\t')" read -r link expected; do
+    [ -L "$link" ] || continue
+    if dest=$(target_of "$link") && same_path "$dest" "$expected"; then
+      if rm -f "$link"; then changedf "removed $link"; else failf "cannot remove $link"; fi
+    else
+      ok "$link points at $(readlink "$link"), not this checkout's $expected; left alone"
+    fi
+  done < <(owned_links)
   printf '\nuninstall: %s change(s), %s failure(s)\n' "$changed" "$failed"
   [ "$failed" -eq 0 ]
   exit
@@ -209,9 +248,9 @@ fi
 
 step '3. no launcher on PATH'
 # An earlier alter version linked bin/alter into BIN_DIR. That name can belong
-# to another tool, so the link is retired, and only when it is provably ours.
-if [ -L "$BIN_DIR/alter" ] && OWNED_ROOT=$ROOT && OWNED=$(physical "$(readlink_target "$BIN_DIR/alter")") \
-   && case $OWNED in "$ROOT"/*) true ;; *) false ;; esac; then
+# to another tool, so the link is retired only when it points at exactly this
+# checkout's bin/alter.
+if [ -L "$BIN_DIR/alter" ] && dest=$(target_of "$BIN_DIR/alter") && same_path "$dest" "$ROOT/bin/alter"; then
   if would "remove the old launcher link $BIN_DIR/alter"; then
     if rm -f "$BIN_DIR/alter"; then changedf "removed the old launcher link $BIN_DIR/alter"; else failf "cannot remove $BIN_DIR/alter"; fi
   fi
