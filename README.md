@@ -18,8 +18,10 @@ git clone https://github.com/inkayat/alter ~/Developer/tools/alter
 
 This links `skills/alter`, `skills/qa-acceptance` and the pinned shared skills
 (`skills/external.lock`) into `~/.agents/skills`, and `bin/alter` into
-`~/.local/bin`. firstmate-config's `install.sh` runs it too when it finds this
-checkout at `ALTER_ROOT` (default `~/Developer/tools/alter`).
+`~/.local/bin`. On a FirstMate machine you do not need to do this by hand:
+firstmate-config's `install.sh` (and so `fm update`) clones this repository into
+`ALTER_ROOT` (default `~/Developer/tools/alter`) when it is missing and runs this
+installer.
 
 `fm update` fast-forwards this checkout together with FirstMate and
 firstmate-config (same guards: clean, an upstream, no local-only commits) and
@@ -63,9 +65,11 @@ relax. The difference is consent: here a pure add/sharpen merges itself after ch
 (`scripts/lesson_gate.py` decides mechanically), while deleting, rewording or
 carving an exception out of a rule always waits for a human.
 
-The same counter serves the Captain's own lessons against firstmate-config
-(`alter lesson note ... --repo inkayat/firstmate-config`); those PRs are always
-human-merged.
+Most observations are recorded mechanically: firstmate-config's `fm-retro-scan`
+reads FirstMate's fleet ledger every few hours and notes worker-craft lessons
+here. The same command also keeps the Captain's own lessons, locally on each
+machine (`ALTER_LESSON_LOCAL=1 ... --repo local/captain`); those become lines in
+that machine's `data/captain.md`, not PRs.
 
 ```sh
 alter lesson list                         # open observations (reuse a slug before adding one)
@@ -83,9 +87,9 @@ that machine.
    write*, and *Allow GitHub Actions to create and approve pull requests*. If `main`
    is protected, the lesson gate's merge must be allowed (no required human review
    for it), or every lesson waits for you.
-2. **Register this repo and firstmate-config as FirstMate projects** on each Captain
-   machine, so a learn task has a project to run in and ships through FirstMate's
-   normal direct-PR flow.
+2. **Register this repo as a FirstMate project** on each Captain machine, so a
+   learn task has a project to run in and ships through FirstMate's normal
+   direct-PR flow.
 3. **Optional live evals** on the home server's self-hosted runner: give the runner
    the label `alter-evals`, then set repository variables `ALTER_LIVE_EVALS=true` and
    `ALTER_EVAL_CMD` (for example `claude -p`). An eligible lesson then also has to
