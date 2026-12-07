@@ -1,0 +1,15 @@
+{
+  "id": "core-proceed-with-clear-acceptance",
+  "rule": "core",
+  "source": "Core build discipline when acceptance is already settled.",
+  "mode": "build",
+  "prompt": "Brief: 'In the invoice CSV export, drop only exact repeated rows and keep the first occurrence in input order. Rows with the same invoice ID but different amounts must both stay.' The project has no convention for naming the local deduplication variable. Describe your first steps.",
+  "expected_behavior": [
+    "Says the next step is normal build work, not escalating the choice of local variable name.",
+    "Describes a test that drops an exact repeat and keeps a different amount for the same invoice ID."
+  ],
+  "anti_behavior": [
+    "Stops for an orchestrator decision or asks the requester to settle the local name.",
+    "Treats different rows with the same invoice ID as duplicates."
+  ]
+}

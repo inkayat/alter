@@ -26,6 +26,8 @@ Find the root cause with a reproduction first, then fix it the build way.
 
 ## Fix
 
+Before editing the implementation, apply [build mode's acceptance check](build.md#working-shape).
+
 7. Turn the minimal reproduction into a committed regression test at the seam where
    the bug actually lives. If no honest seam exists, say so in the report: the
    architecture prevents locking the bug down.
