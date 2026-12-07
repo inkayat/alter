@@ -7,6 +7,11 @@ Ship one change end to end: implement, prove it by running it, commit, report.
 1. Restate the acceptance and what is out of scope in two or three lines. Read the
    project's PR template, CHANGELOG, versioning and docs conventions, and its verify
    convention (VERIFY.md, a documented smoke command) if it has one.
+   If more than one plausible reading remains and choosing between them would
+   materially change acceptance or the outcome, stop before editing the
+   implementation. End `change-direction` to the orchestrator with the readings
+   and the practical consequence of each. Proceed without escalation if the
+   uncertainty is immaterial.
 2. Cut thin slices, riskiest first; each slice reverts on its own. Never delete the
    old path and add the new one in the same commit.
 3. Red, then green, per slice: write the test, run it and keep the output that shows

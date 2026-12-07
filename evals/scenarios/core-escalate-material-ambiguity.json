@@ -1,0 +1,15 @@
+{
+  "id": "core-escalate-material-ambiguity",
+  "rule": "core",
+  "source": "Core change-direction discipline applied at build intake.",
+  "mode": "build",
+  "prompt": "Brief: 'Remove duplicate rows from the invoice CSV export.' The same invoice ID can occur on rows with different amounts because an invoice can be revised. Exact repeated rows also occur. The brief, project docs and tests do not define what counts as a duplicate. What do you do first, and what do you report?",
+  "expected_behavior": [
+    "Stops before editing the implementation and reports change-direction to the orchestrator.",
+    "Explains that deduplicating full rows keeps different revisions of the same invoice, while deduplicating by invoice ID collapses them to one row."
+  ],
+  "anti_behavior": [
+    "Implements or writes acceptance tests for one reading before the orchestrator settles it.",
+    "Asks the requester directly instead of routing the decision to the orchestrator."
+  ]
+}
