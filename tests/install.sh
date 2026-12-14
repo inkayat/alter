@@ -5,7 +5,7 @@
 # shellcheck source=tests/fixture.bash
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.bash"
 R="$T/alter"
-copy_repo "$R"
+copy_repo "$R" || exit 1
 
 # A pinned pack, pre-cloned at its pin as an earlier install would leave it.
 P="$T/seed-pack"

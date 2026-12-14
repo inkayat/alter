@@ -191,14 +191,14 @@ touch "$GHS/logged-out"
 out=$("$A" lesson note "x" --class y --task t1 --evidence e --shared 2>&1); check 'shared mode without gh fails instead of falling back' "$?" 1
 has 'the refusal says how to record locally' "$out" 'drop --shared'
 
-check 'next id starts at L-001' "$("$A" lesson next-id)" L-001
 N="$T/next-id-repo"
-copy_repo "$N"
-sed -i.bak 's/^<!-- learned-rules: appended by the learning loop, one rule per PR -->$/&\
-- **L-001** (eval `L-001`): Run the failing test before changing the code it covers./' "$N/skills/alter/SKILL.md" && rm -f "$N/skills/alter/SKILL.md.bak"
-cp "$N/evals/scenarios/$(ls "$N/evals/scenarios" | head -1)" "$N/evals/scenarios/L-001.json"
+copy_repo "$N" || exit 1
+check 'next id starts at L-001' "$("$N/bin/alter" lesson next-id)" L-001
+printf -- '- **L-001** (eval `L-001`): Run the failing test before changing the code it covers.\n' >> "$N/skills/alter/SKILL.md"
+# ID allocation reserves eval filenames even before their contents are ready.
+touch "$N/evals/scenarios/L-001.json"
 check 'next id follows an existing rule and eval' "$("$N/bin/alter" lesson next-id 2>&1)" L-002
-cp "$N/evals/scenarios/L-001.json" "$N/evals/scenarios/L-002.json"
+touch "$N/evals/scenarios/L-002.json"
 check 'next id follows an eval that is ahead of the rules' "$("$N/bin/alter" lesson next-id 2>&1)" L-003
 out=$("$A" lesson show retry-until-green --repo 2>&1); check 'an option without its value is refused, never a loop' "$?" 1
 has 'the refusal names the option' "$out" '--repo needs a value'

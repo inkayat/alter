@@ -26,11 +26,15 @@ has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac;
 lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
-# copy_repo <dest>: this repository's tracked content as a fresh Git root.
+# copy_repo <dest>: a fresh Git root whose lesson IDs belong to the test.
 copy_repo() {
-  mkdir -p "$1"
-  (cd "$SRC" && tar cf - --exclude ./.git .) | (cd "$1" && tar xf -)
-  git init -q -b main "$1" && git -C "$1" add -A && git -C "$1" commit -qm seed
+  local skill="$1/skills/alter/SKILL.md"
+  mkdir -p "$1" || return 1
+  (cd "$SRC" && tar cf - --exclude ./.git .) | (cd "$1" && tar xf -) || return 1
+  sed '/^<!-- learned-rules/q' "$skill" > "$skill.tmp" &&
+    mv "$skill.tmp" "$skill" &&
+    rm -f -- "$1"/evals/scenarios/L-[0-9][0-9][0-9].json &&
+    git init -q -b main "$1" && git -C "$1" add -A && git -C "$1" commit -qm seed
 }
 
 # A fake gh that keeps issues as JSON files under $GHS. It implements only the

@@ -5,7 +5,7 @@
 # shellcheck source=tests/fixture.bash
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.bash"
 R="$T/alter"
-copy_repo "$R"
+copy_repo "$R" || exit 1
 cd "$R" || exit 1
 G="python3 $R/scripts/lesson_gate.py"
 
