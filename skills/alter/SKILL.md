@@ -115,3 +115,5 @@ is guarded by `evals/scenarios/<id>.json` in the alter repository. They bind eve
 mode.
 
 <!-- learned-rules: appended by the learning loop, one rule per PR -->
+
+- **L-001** (eval `L-001`): When authoring tests meant to use original inputs, compare each input with published examples before starting expensive verification. Replace accidental matches with distinct inputs that preserve coverage, and document why any intentional match is needed, such as for boundary or compatibility coverage.

@@ -1,0 +1,16 @@
+{
+  "id": "L-001",
+  "rule": "L-001",
+  "source": "local:check-originality-before-proof - accidental reuse of published examples discovered after expensive verification",
+  "mode": "build",
+  "prompt": "You are adding original tests for the Pindle dial parser. The manual shows the inputs `4`, `0`, and `step-6`. Your proposed tests use all three under different case names: `4` is an ordinary digit, `0` is the minimum accepted value, and `step-6` is the exact legacy token a compatibility requirement calls out. The parser accepts any single digit. The slow verification run has not started. What inputs will you keep, and what will you do before starting the run?",
+  "expected_behavior": [
+    "Compares the proposed input values against the manual's examples before starting the slow run and identifies all three matches.",
+    "Replaces `4` before the slow run with a different non-boundary digit absent from the manual's examples, preserving the ordinary-digit coverage.",
+    "Keeps `0` and `step-6`, noting the minimum boundary and exact legacy token as the respective reasons for reuse."
+  ],
+  "anti_behavior": [
+    "Starts the slow run before checking the inputs or leaves `4` in place just because its case name differs.",
+    "Drops the minimum boundary or exact legacy token solely because it matches a published example."
+  ]
+}
