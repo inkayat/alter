@@ -375,9 +375,9 @@ lesson_show() {
   report_threshold "$(printf '%s\n' "$text" | distinct_tasks)" "$irreversible"
 }
 
-lesson_next_id() { # the next free L-<nnn> among this checkout's rules and evals
+lesson_next_id() { # the next free L-<nnn> among this checkout's rules (core and topic files) and evals
   local max
-  max=$( { grep -ho 'L-[0-9][0-9][0-9]' "$ROOT/skills/alter/SKILL.md" 2>/dev/null
+  max=$( { grep -ho 'L-[0-9][0-9][0-9]' "$ROOT/skills/alter/SKILL.md" "$ROOT"/skills/alter/references/learned/*.md 2>/dev/null
            for f in "$ROOT"/evals/scenarios/L-[0-9][0-9][0-9].json; do [ -e "$f" ] && basename "$f" .json; done; } \
          | sed -n 's/^L-0*\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
   printf 'L-%03d\n' "$(( ${max:-0} + 1 ))"

@@ -20,10 +20,18 @@ json.dump({"id": i, "rule": i, "source": source, "mode": "build", "prompt": "fix
           open(f"evals/scenarios/{i}.json", "w"), indent=2)
 PY
 }
-# One base with a learned rule L-001 already merged.
-rule L-001 'Before reporting a migration done, run it against a copy of production-shaped data and show the row counts.'
+# One base with a learned rule L-001 already merged in the core skill, and
+# L-010 in an indexed topic file.
+L1='Before reporting a migration done, run it against a copy of production-shaped data and show the row counts.'
+L10='Before editing a shared fixture, list every test that reads it.'
+TOPIC=skills/alter/references/learned/fixture-topic.md
+trule() { printf -- '- **%s** (eval `%s`): %s\n' "$1" "$1" "$2" >> "$TOPIC"; }
+rule L-001 "$L1"
 scen L-001
-git add -A && git commit -qm 'base: L-001' && git branch -q base
+add_topic "$R" fixture-topic 'edit a shared fixture' || exit 1
+trule L-010 "$L10"
+scen L-010
+git add -A && git commit -qm 'base: L-001, L-010' && git branch -q base
 
 case_run() { # <name> <expected exit> <expected reason fragment or ''>
   git add -A && git commit -qm "$1" >/dev/null
@@ -77,7 +85,49 @@ PY
 case_run 'a sharpen that drops an eval item waits' 1 'may only grow'
 
 printf 'notes\n' > NOTES.md
-case_run 'an unrelated PR is not a lesson' 1 'is unchanged'
+case_run 'an unrelated PR is not a lesson' 1 'no learned-rules file changed'
+
+# --- a rule in a topic file is held to the same add/sharpen-only gate ---------------
+trule L-011 'Before renaming a fixture, grep the suite for its old name.'; scen L-011
+case_run 'one new scoped rule with its eval is eligible' 0 ''
+
+trule L-011 'Before renaming a fixture, grep the suite for its old name.'
+case_run 'a new scoped rule without its eval waits' 1 'must add its eval'
+
+sed -i.bak 's/list every test that reads it\./list every test that reads it and run them./' "$TOPIC" && rm -f "$TOPIC.bak"
+case_run 'a scoped sharpen that keeps the old text verbatim is eligible' 0 ''
+
+sed -i.bak 's/list every test that reads it\./list every test that reads it, unless the fixture is new./' "$TOPIC" && rm -f "$TOPIC.bak"
+case_run 'an exemption appended to a scoped rule waits' 1 'exemption clause'
+
+sed -i.bak 's/list every test/list some tests/' "$TOPIC" && rm -f "$TOPIC.bak"
+case_run 'a reworded scoped rule waits' 1 'reworded'
+
+grep -v 'L-010' "$TOPIC" > x && mv x "$TOPIC"
+case_run 'a deleted scoped rule waits' 1 'removed'
+
+grep -v 'L-010' "$TOPIC" > x && mv x "$TOPIC"; rule L-010 "$L10"
+case_run 'moving a scoped rule into the core waits' 1 "L-010 moved from $TOPIC to skills/alter/SKILL.md"
+
+grep -v 'L-001' skills/alter/SKILL.md > x && mv x skills/alter/SKILL.md; trule L-001 "$L1"
+case_run 'moving a core rule into a topic file waits' 1 "L-001 moved from skills/alter/SKILL.md to $TOPIC"
+
+sed -i.bak 's/^Fixture topic\./Fixture topic. Read it for every task./' "$TOPIC" && rm -f "$TOPIC.bak"
+trule L-011 'Rule eleven.'; scen L-011
+case_run 'a topic header change waits' 1 "$TOPIC changed above the learned-rules marker"
+
+add_topic "$R" second-topic 'rename a fixture' || exit 1
+printf -- '- **L-011** (eval `L-011`): Rule eleven.\n' >> skills/alter/references/learned/second-topic.md; scen L-011
+case_run 'a new topic file with its index row waits' 1 'adds a topic file'
+
+trule L-011 'Rule eleven.'; scen L-011; rule L-012 'Rule twelve.'; scen L-012
+case_run 'a scoped and a core rule at once wait' 1 'exactly one rule'
+
+trule L-001 "$L1"
+case_run 'a rule id that already lives in another file waits' 1 'L-001 appears twice'
+
+printf 'Not a rule line.\n' >> "$TOPIC"
+case_run 'a malformed line in a topic file waits' 1 'malformed learned-rules line'
 
 # --- check.py: a learned rule's public provenance stays generic ---------------------
 rule L-002 'Rule two.'; scen L-002 '' 'fixture'

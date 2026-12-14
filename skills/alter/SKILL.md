@@ -110,12 +110,15 @@ merge: no orchestrator merges an alter PR on its own or under away authority.
 
 ## 5. Learned rules
 
-Each rule below came from at least two recorded misses (or one irreversible one) and
-is guarded by `evals/scenarios/<id>.json` in the alter repository. They bind every
-mode.
+Each learned rule came from at least two recorded misses (or one irreversible one)
+and is guarded by `evals/scenarios/<id>.json` in the alter repository. Rules after
+the marker below bind every task. The rest live in topic files and bind, in every
+mode, whenever their trigger applies: read a topic file in full before the step its
+row names (at the start when the brief already implies that step).
+
+| Topic file | Read it before you |
+| --- | --- |
+| `references/learned/writing-tests.md` | write or change tests |
+| `references/learned/running-tools.md` | run a compiler, build tool or test runner |
 
 <!-- learned-rules: appended by the learning loop, one rule per PR -->
-
-- **L-001** (eval `L-001`): When authoring tests meant to use original inputs, compare each input with published examples before starting expensive verification. Replace accidental matches with distinct inputs that preserve coverage, and document why any intentional match is needed, such as for boundary or compatibility coverage.
-
-- **L-002** (eval `L-002`): Before invoking a third-party compiler, build tool, or test runner, check where it and its subprocesses write temporary files, caches, and working-directory artifacts. Redirect those incidental writes to task-owned scratch space using supported flags, environment variables, or a scratch working directory as needed; use another check if a known write would still fall outside the task's allowed write area.

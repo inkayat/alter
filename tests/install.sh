@@ -31,6 +31,12 @@ check 'pinned pack skill linked' "$(tail -1 "$HOME/.agents/skills/demo/SKILL.md"
 check 'pack references resolve from the shared root' "$(cat "$HOME/.agents/skills/demo/../../references/x.md")" refs
 check 'nothing is put on PATH' "$([ -e "$HOME/.local/bin/alter" ] || [ -L "$HOME/.local/bin/alter" ] && echo present || echo absent)" absent
 check 'the task wrapper works through the skill link' "$("$HOME/.agents/skills/alter/scripts/lesson" next-id)" L-001
+# The skill link carries every topic file the installed trigger index names.
+idx=$(sed -n 's/^| `\(references\/learned\/[a-z0-9-]*\.md\)` | .*/\1/p' "$HOME/.agents/skills/alter/SKILL.md")
+missing=''
+for ref in $idx; do grep -q '^<!-- learned-rules' "$HOME/.agents/skills/alter/$ref" 2>/dev/null || missing="$missing $ref"; done
+check 'the installed core skill has a trigger index' "$([ -n "$idx" ] && echo yes || echo no)" yes
+check 'every indexed topic file is readable through the skill link' "$missing" ''
 
 check 'second install changes nothing' "$("$R/install.sh" 2>&1 | tail -1)" 'install: 0 change(s), 0 failure(s)'
 out=$("$R/install.sh" --verify 2>&1); status=$?

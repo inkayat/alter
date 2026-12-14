@@ -200,6 +200,9 @@ touch "$N/evals/scenarios/L-001.json"
 check 'next id follows an existing rule and eval' "$("$N/bin/alter" lesson next-id 2>&1)" L-002
 touch "$N/evals/scenarios/L-002.json"
 check 'next id follows an eval that is ahead of the rules' "$("$N/bin/alter" lesson next-id 2>&1)" L-003
+mkdir -p "$N/skills/alter/references/learned"
+printf -- '- **L-004** (eval `L-004`): Rename nothing a published example uses.\n' >> "$N/skills/alter/references/learned/fixture-topic.md"
+check 'next id follows a rule that lives only in a topic file' "$("$N/bin/alter" lesson next-id 2>&1)" L-005
 out=$("$A" lesson show retry-until-green --repo 2>&1); check 'an option without its value is refused, never a loop' "$?" 1
 has 'the refusal names the option' "$out" '--repo needs a value'
 finish

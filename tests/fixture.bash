@@ -26,15 +26,37 @@ has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac;
 lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
-# copy_repo <dest>: a fresh Git root whose lesson IDs belong to the test.
+# copy_repo <dest>: a fresh Git root whose lesson IDs belong to the test: the
+# core skill and every topic file keep their text through the learned-rules
+# marker, and no learned-rule eval is copied.
 copy_repo() {
-  local skill="$1/skills/alter/SKILL.md"
+  local f
   mkdir -p "$1" || return 1
   (cd "$SRC" && tar cf - --exclude ./.git .) | (cd "$1" && tar xf -) || return 1
-  sed '/^<!-- learned-rules/q' "$skill" > "$skill.tmp" &&
-    mv "$skill.tmp" "$skill" &&
-    rm -f -- "$1"/evals/scenarios/L-[0-9][0-9][0-9].json &&
+  for f in "$1/skills/alter/SKILL.md" "$1"/skills/alter/references/learned/*.md; do
+    [ -f "$f" ] || continue
+    sed '/^<!-- learned-rules/q' "$f" > "$f.tmp" && mv "$f.tmp" "$f" || return 1
+  done
+  rm -f -- "$1"/evals/scenarios/L-[0-9][0-9][0-9].json &&
     git init -q -b main "$1" && git -C "$1" add -A && git -C "$1" commit -qm seed
+}
+
+# add_topic <repo> <name> <trigger>: a learned-rule topic file without rules,
+# and its row in the core skill's trigger index, after the last existing row.
+add_topic() {
+  mkdir -p "$1/skills/alter/references/learned" &&
+    printf '# Learned rules: %s\n\nFixture topic.\n\n<!-- learned-rules: appended by the learning loop, one rule per PR -->\n\n' \
+      "$2" > "$1/skills/alter/references/learned/$2.md" &&
+    python3 - "$1/skills/alter/SKILL.md" "$2" "$3" <<'PY'
+import sys
+path, name, trigger = sys.argv[1:]
+lines = open(path, encoding="utf-8").read().split("\n")
+rows = [i for i, line in enumerate(lines) if line.startswith("| `references/learned/")]
+if not rows:
+    sys.exit("add_topic: the core skill has no trigger index row to follow")
+lines.insert(rows[-1] + 1, f"| `references/learned/{name}.md` | {trigger} |")
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
 }
 
 # A fake gh that keeps issues as JSON files under $GHS. It implements only the

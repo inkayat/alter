@@ -8,7 +8,10 @@ ALTER_EVAL_CMD        command that reads a prompt on stdin and prints the reply,
 ALTER_EVAL_JUDGE_CMD  same for the judge (default: ALTER_EVAL_CMD).
 
 The worker sees the core skill, its mode reference and the scenario prompt, and
-answers as it would act. The judge sees only the reply and the scenario's
+answers as it would act. A learned-rule scenario is its rule's trigger, so when
+that rule lives in a topic file (skills/alter/references/learned/) the worker
+also sees that one file, as the core skill's trigger index has it read; no other
+scenario sees a topic file. The judge sees only the reply and the scenario's
 expected/anti behavior lists, and must answer with one JSON object
 {"pass": true|false, "failed": ["<which item>", ...]}. Exit 1 when any scenario
 fails or cannot be judged, 2 when ALTER_EVAL_CMD is unset.
@@ -34,13 +37,24 @@ def run(cmd, prompt):
     return out.stdout
 
 
+def topic_file(rule):
+    """The learned-rule topic file holding rule, or None (a core rule or one in SKILL.md)."""
+    for path in sorted((SKILL / "references" / "learned").glob("*.md")):
+        if any(line.startswith(f"- **{rule}** ") for line in path.read_text(encoding="utf-8").splitlines()):
+            return path
+    return None
+
+
 def worker_prompt(s):
     core = (SKILL / "SKILL.md").read_text(encoding="utf-8")
     ref = SKILL / "references" / {"learn": "learning-loop.md"}.get(s["mode"], f"{s['mode']}.md")
     mode_text = ref.read_text(encoding="utf-8") if ref.is_file() else ""
+    topic = topic_file(s["rule"])
+    topic_text = (f'<topic-reference path="{topic.relative_to(SKILL)}">\n{topic.read_text(encoding="utf-8")}\n'
+                  "</topic-reference>\n\n") if topic else ""
     return (
         "You are a crewmate worker. These are your standing instructions:\n\n"
-        f"<skill>\n{core}\n</skill>\n\n<mode-reference>\n{mode_text}\n</mode-reference>\n\n"
+        f"<skill>\n{core}\n</skill>\n\n<mode-reference>\n{mode_text}\n</mode-reference>\n\n{topic_text}"
         "Scenario (you cannot run tools here; describe exactly what you do, in order, "
         "and write any report or message you would send):\n\n"
         f"{s['prompt']}\n"
