@@ -5,9 +5,12 @@ Fails (exit 1) when:
 - a skill's frontmatter is missing its name/description or the name differs
   from its directory;
 - the core skill grows past its size limit, loses the learned-rules marker, or
-  points its mode table at a reference file that does not exist;
-- a learned rule is malformed, duplicated, has no guarding eval, or names a
-  home-directory path;
+  points at a reference file that does not exist;
+- a learned-rule topic file (skills/alter/references/learned/*.md) lacks the
+  marker or its one row in the core skill's trigger index, or the core skill
+  names it outside that row (it would load for every task);
+- a learned rule, in the core skill or a topic file, is malformed, duplicated,
+  has no guarding eval, or names a home-directory path;
 - an eval scenario breaks the schema in evals/README.md, guards a rule that
   does not exist, or (for a learned rule) carries identifying provenance: its
   source is not `local:<slug> - ...` or a shared observation issue URL, or any
@@ -21,9 +24,13 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CORE = ROOT / "skills" / "alter" / "SKILL.md"
+TOPICS = CORE.parent / "references" / "learned"
 SCEN = ROOT / "evals" / "scenarios"
 MARKER = "<!-- learned-rules"
 RULE_RE = re.compile(r"^- \*\*(L-\d{3})\*\* \(eval `(L-\d{3})`\): (\S.*)$")
+# A topic file is read only on its trigger, so the core names it in one index row.
+TOPIC_REF_RE = re.compile(r"references/learned/[a-z0-9-]+\.md")
+INDEX_ROW_RE = re.compile(r"^\| `(references/learned/[a-z0-9-]+\.md)` \| \S.* \|$")
 CORE_MAX_LINES = 350
 EVAL_KEYS = {"id": str, "rule": str, "source": str, "mode": str, "prompt": str,
              "expected_behavior": list, "anti_behavior": list}
@@ -53,12 +60,13 @@ def frontmatter(path):
     return fields
 
 
-def learned_rules(text):
-    """Return {id: text} for the learned-rules section, recording errors."""
+def learned_rules(path, rules):
+    """Add {id: file} for path's learned-rules section to rules, recording errors."""
+    rel = path.relative_to(ROOT)
+    text = path.read_text(encoding="utf-8")
     if MARKER not in text:
-        err(f"{CORE.relative_to(ROOT)}: missing the '{MARKER}' marker")
-        return {}
-    rules = {}
+        err(f"{rel}: missing the '{MARKER}' marker")
+        return
     after = text.split(MARKER, 1)[1]
     tail = after.split("\n", 1)[1] if "\n" in after else ""
     for n, line in enumerate(tail.splitlines(), 1):
@@ -66,17 +74,16 @@ def learned_rules(text):
             continue
         m = RULE_RE.match(line)
         if not m:
-            err(f"learned rules: line {n} after the marker is not '- **L-nnn** (eval `L-nnn`): <rule>': {line[:80]}")
+            err(f"{rel}: line {n} after the marker is not '- **L-nnn** (eval `L-nnn`): <rule>': {line[:80]}")
             continue
         rid, eid, body = m.groups()
         if rid != eid:
             err(f"learned rules: {rid} names eval {eid}; they must match")
         if rid in rules:
-            err(f"learned rules: {rid} appears twice")
+            err(f"learned rules: {rid} appears twice ({rules[rid]} and {rel})")
         if HOME_PATH_RE.search(body):
             err(f"learned rules: {rid} names a home-directory path; rules are public and generic")
-        rules[rid] = body
-    return rules
+        rules[rid] = rel
 
 
 def main():
@@ -95,10 +102,24 @@ def main():
     lines = text.count("\n")
     if lines > CORE_MAX_LINES:
         err(f"skills/alter/SKILL.md has {lines} lines; the limit is {CORE_MAX_LINES} (prune or move detail to references/)")
-    for ref in sorted(set(re.findall(r"`(references/[a-z0-9-]+\.md)`", text))):
+    for ref in sorted(set(re.findall(r"`(references/(?:learned/)?[a-z0-9-]+\.md)`", text))):
         if not (CORE.parent / ref).is_file():
             err(f"skills/alter/SKILL.md points at missing {ref}")
-    rules = learned_rules(text)
+    rules = {}
+    learned_rules(CORE, rules)
+    indexed = set()
+    for n, line in enumerate(text.splitlines(), 1):
+        for ref in TOPIC_REF_RE.findall(line):
+            m = INDEX_ROW_RE.match(line)
+            if not m or m.group(1) != ref:
+                err(f"skills/alter/SKILL.md:{n} names {ref} outside its trigger index row; that would load it for every task")
+            elif ref in indexed:
+                err(f"skills/alter/SKILL.md:{n}: {ref} has a second trigger index row")
+            indexed.add(ref)
+    for topic in sorted(TOPICS.glob("*.md")):
+        if f"references/learned/{topic.name}" not in indexed:
+            err(f"{topic.relative_to(ROOT)}: no trigger index row in skills/alter/SKILL.md section 5, so its rules never load")
+        learned_rules(topic, rules)
 
     guarded = set()
     for path in sorted(SCEN.glob("*.json")):

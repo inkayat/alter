@@ -81,7 +81,12 @@ one.
 | `learn` | turn a counted observation into a rule | [learning-loop.md](skills/alter/references/learning-loop.md) |
 
 The always-loaded core ([SKILL.md](skills/alter/SKILL.md)) holds the rules every
-mode shares, the report block, the learning trigger and the learned rules.
+mode shares, the report block, the learning trigger, the learned rules that bind
+every task and a trigger index for the rest. A learned rule with a narrower
+trigger lives in a topic file under
+[references/learned](skills/alter/references/learned), which a task reads only
+when the index row for that topic applies, so the core stays short as rules
+accumulate.
 
 ## How alter improves itself
 
@@ -90,7 +95,7 @@ miss during a task ──► scripts/lesson note ──► local observation fil
                                                 │ distinct task ids counted
                     2 distinct tasks, or 1 irreversible ──► "threshold: reached"
                                                 │
-Captain opens a learn task on this repo ──► one rule in SKILL.md §5 + evals/scenarios/L-nnn.json
+Captain opens a learn task on this repo ──► one rule (SKILL.md §5 or a topic file it indexes) + evals/scenarios/L-nnn.json
                                             (generic rule, synthetic eval; the evidence stays local)
                                                 │
                      PR ──► lesson gate labels it ──► lesson:pure-add  (one rule added or sharpened, with its eval)
@@ -161,14 +166,14 @@ willing to publish.
 
 | Path | What |
 | --- | --- |
-| `skills/alter/` | the core skill and mode references |
+| `skills/alter/` | the core skill, mode references and learned-rule topic files (`references/learned/`) |
 | `skills/qa-acceptance/` | live, screenshot-backed acceptance QA (moved from firstmate-config) |
 | `skills/external.lock` | shared skills pinned by commit |
 | `evals/` | scenario schema and scenarios (`core-*` for always-on rules, `L-nnn` per learned rule) |
 | `scripts/check.py` | structural checks (CI and `alter check`) |
 | `scripts/lesson_gate.py` | labels a PR as a pure add/sharpen lesson or not; merges nothing |
 | `scripts/run-evals.py` | opt-in live evals (`ALTER_EVAL_CMD`) |
-| `tests/` | offline tests: install/uninstall, lesson counting (local and fake gh), lesson gate |
+| `tests/` | offline tests: install/uninstall, lesson counting (local and fake gh), lesson gate, scoped rule topics |
 
 ```sh
 python3 scripts/check.py && for t in tests/*.sh; do /bin/bash "$t" || break; done
